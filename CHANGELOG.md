@@ -1,5 +1,10 @@
 # Changes
 
+## 0.12.8 - The music really does come back after a timer stop
+
+- 0.12.6 and 0.12.7 did not fix it. 0.12.7 pressed play on the Music Assistant group the moment the first Sonos speaker reported the outside pause, half a second before Music Assistant's own player had noticed, and Music Assistant ignored a play it thought it did not need: in the live test the music stayed off and the group split. The watch is now on the one player that was carrying the music, and play is sent when that player reports the pause. Tried on the kitchen group: same track, same position, all three speakers playing about 3.5 seconds after the pause, group intact.
+- No migration. Restart Core after updating.
+
 ## 0.12.7 - The music comes back on the same track
 
 - 0.12.6 undid an outside pause by pressing play on the Sonos speaker, which could not reopen Music Assistant's stream and skipped to the next track. The music is now resumed through the player that was carrying it when the stop was said (the Music Assistant group for music the Echo started). Tried on the kitchen group: the same track comes back at the same position in about a second and the group stays together.

@@ -247,14 +247,14 @@ class StopOrderTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.watch.entities,['media_player.kitchen_a'])
         with self.assertLogs(stop_route._LOGGER,'WARNING'):await self.paused_from_outside('media_player.kitchen_a')
         self.hass.services.async_call.assert_awaited_once_with('media_player','media_play',{'entity_id':'media_player.kitchen_a'},blocking=True,context=unittest.mock.ANY)
-    async def test_the_selected_speaker_is_resumed_when_a_native_one_reports_the_pause(self):
+    async def test_only_the_player_carrying_the_music_is_watched(self):
+        """Music Assistant's player says idle half a second after the Sonos speakers say paused; a play sent on the
+        speakers' report reaches it while it still reads playing and is ignored (seen live 2026-11-29)."""
         self.players={'media_player.kitchen':'playing','media_player.kitchen_a':'playing'}
         self.runtime.profiles[0]['native_players']=['media_player.kitchen_a']
         self.runtime.dismiss_for_device.return_value={'status':'dismissed','timers':['Pasta']}
         await self.stop()
-        self.assertEqual(self.watch.entities,['media_player.kitchen','media_player.kitchen_a'])
-        with self.assertLogs(stop_route._LOGGER,'WARNING'):await self.paused_from_outside('media_player.kitchen_a')
-        self.hass.services.async_call.assert_awaited_once_with('media_player','media_play',{'entity_id':'media_player.kitchen'},blocking=True,context=unittest.mock.ANY)
+        self.assertEqual(self.watch.entities,['media_player.kitchen'])
     async def test_the_music_is_resumed_once_and_other_changes_are_ignored(self):
         self.runtime.dismiss_for_device.return_value={'status':'dismissed','timers':['Pasta']}
         await self.stop()
