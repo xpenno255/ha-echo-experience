@@ -9,7 +9,6 @@ re-checks the automation object before doing anything, answering None (letting t
 been switched back on. Re-enabling the automation later therefore needs an Echo Experience reload to withdraw
 the route completely; the repair issue says so.
 """
-import asyncio
 import logging
 import re
 from homeassistant.core import callback
@@ -34,8 +33,6 @@ SPEECH_GRACE=2.0
 PLAYING=('playing','buffering')
 # After a stop that was for the alarm or the Echo's voice, a pause of the music within this time is undone.
 MUSIC_GUARD=8.0
-# The speakers report a pause one after another; the target is read once they have all said so.
-GUARD_SETTLE=0.4
 REPLY_TIMER='Timer stopped.'
 REPLY_UNCONFIRMED="I couldn't confirm the timer alarm stopped. Tap the alert or say stop again."
 REPLY_STOPPED='Stopped.'
@@ -166,12 +163,12 @@ class StopRoute:
             return await self.stop_players(players,user_input.context)
         music=kind=='music' or bool(MUSIC_WORDS.search(text))
         if not music:
-            playing=self.playing(p)
+            playing,target=self.playing(p),self.runtime.playback_target(p)
             # 1. A sounding alarm: any stop silences it, whatever else the phrase names.
             outcome=await self.runtime.dismiss_for_device(device_id,profile=p)
             status=outcome.get('status')
             if status=='dismissed':
-                self.keep_playing(p,playing,user_input.context)
+                self.keep_playing(p,playing,target,user_input.context)
                 return REPLY_TIMER
             if status in ('unconfirmed','failed'):return REPLY_UNCONFIRMED
             # "Stop the timer" with nothing sounding is about a running timer: the conversation agent's, not ours.
@@ -180,7 +177,7 @@ class StopRoute:
             # is its own turn on screen, and its stop word already covers its speech.
             # The wake word may already have ended it (hushed): the stop was still for the voice, not the music.
             if device_id not in device_ids(p) and (hushed or await self.stop_speech(p)):
-                self.keep_playing(p,playing,user_input.context)
+                self.keep_playing(p,playing,target,user_input.context)
                 return ''
         # 3. Music: the selected speaker, or the native coordinator when it was started from the Sonos app.
         target=self.runtime.playback_target(p)
@@ -207,11 +204,12 @@ class StopRoute:
         players=dict.fromkeys([self.runtime.speaker(p,{}),*p.get('native_players',[])])
         return [e for e in players if getattr(self.hass.states.get(e),'state',None) in PLAYING]
 
-    def keep_playing(self,p,players,context):
+    def keep_playing(self,p,players,target,context):
         """This stop was for the alarm or the Echo's voice, so the music carries on. Another assistant in earshot
         (a real Alexa answering to the same wake word) hears the same words as "stop the music" and pauses the
-        speakers from outside Home Assistant. For MUSIC_GUARD seconds such a pause is undone, once. A pause or stop
-        asked of Echo Experience in that time ends the watch instead (release)."""
+        speakers from outside Home Assistant. For MUSIC_GUARD seconds such a pause is undone, once, by playing the
+        target that carried the music when the stop was said. A pause or stop asked of Echo Experience in that
+        time ends the watch instead (release)."""
         self.release(p['id'])
         if not players:return
         watch=[]
@@ -220,7 +218,7 @@ class StopRoute:
             new=event.data.get('new_state')
             if new is None or new.state not in ('paused','idle') or self.guards.get(p['id']) is not watch:return
             self.release(p['id'])
-            self.hass.async_create_task(self.resume(p,new.entity_id,context))
+            self.hass.async_create_task(self.resume(target,new.entity_id,context))
         @callback
         def expired(_now):
             if self.guards.get(p['id']) is watch:self.release(p['id'])
@@ -233,9 +231,9 @@ class StopRoute:
         for key in ([profile_id] if profile_id else list(self.guards)):
             for undo in self.guards.pop(key,()):undo()
 
-    async def resume(self,p,paused,context):
-        await asyncio.sleep(GUARD_SETTLE)
-        target=self.runtime.playback_target(p)
+    async def resume(self,target,paused,context):
+        # Through the player that was playing: Music Assistant picks its own queue up where it stopped, where
+        # play on the Sonos itself cannot reopen the stream and skips to the next track (tried 2026-11-29).
         _LOGGER.warning('Echo Experience: %s was paused from outside Home Assistant right after a stop meant for the alarm or the voice; resuming %s',paused,target)
         try:
             await self.hass.services.async_call('media_player','media_play',{'entity_id':target},blocking=True,context=context)

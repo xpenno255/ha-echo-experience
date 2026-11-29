@@ -205,7 +205,6 @@ class StopOrderTest(unittest.IsolatedAsyncioTestCase):
             return Mock()
         patch.object(stop_route,'async_track_state_change_event',track).start()
         patch.object(stop_route,'async_call_later',later).start()
-        patch.object(stop_route,'GUARD_SETTLE',0).start()
         cfg={'devices':[{'id':'kitchen','name':'Kitchen','satellite':'assist_satellite.kitchen','device_id':'dev-kitchen','music_player':'media_player.kitchen','weather':'weather.home','dashboard':'echo-home/kitchen',
              'native':{'satellite':'assist_satellite.ks','device_id':'dev-ks','node':'ks_echo'},'input_satellites':['assist_satellite.pe']}]}
         self.runtime=Experience(self.hass,validate_profiles(cfg))
@@ -240,6 +239,22 @@ class StopOrderTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.stop(),'')
         with self.assertLogs(stop_route._LOGGER,'WARNING'):await self.paused_from_outside(state='idle')
         self.assertEqual(self.called(),['ks_echo_vs_cancel','media_play'])
+    async def test_music_started_outside_is_resumed_on_the_speaker_that_carried_it(self):
+        self.players={'media_player.kitchen':'idle','media_player.kitchen_a':'playing'}
+        self.runtime.profiles[0]['native_players']=['media_player.kitchen_a']
+        self.runtime.dismiss_for_device.return_value={'status':'dismissed','timers':['Pasta']}
+        await self.stop()
+        self.assertEqual(self.watch.entities,['media_player.kitchen_a'])
+        with self.assertLogs(stop_route._LOGGER,'WARNING'):await self.paused_from_outside('media_player.kitchen_a')
+        self.hass.services.async_call.assert_awaited_once_with('media_player','media_play',{'entity_id':'media_player.kitchen_a'},blocking=True,context=unittest.mock.ANY)
+    async def test_the_selected_speaker_is_resumed_when_a_native_one_reports_the_pause(self):
+        self.players={'media_player.kitchen':'playing','media_player.kitchen_a':'playing'}
+        self.runtime.profiles[0]['native_players']=['media_player.kitchen_a']
+        self.runtime.dismiss_for_device.return_value={'status':'dismissed','timers':['Pasta']}
+        await self.stop()
+        self.assertEqual(self.watch.entities,['media_player.kitchen','media_player.kitchen_a'])
+        with self.assertLogs(stop_route._LOGGER,'WARNING'):await self.paused_from_outside('media_player.kitchen_a')
+        self.hass.services.async_call.assert_awaited_once_with('media_player','media_play',{'entity_id':'media_player.kitchen'},blocking=True,context=unittest.mock.ANY)
     async def test_the_music_is_resumed_once_and_other_changes_are_ignored(self):
         self.runtime.dismiss_for_device.return_value={'status':'dismissed','timers':['Pasta']}
         await self.stop()
