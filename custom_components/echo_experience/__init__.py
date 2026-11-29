@@ -493,6 +493,8 @@ class Experience:
         else:
             service={'pause':'media_pause','resume':'media_play','next':'media_next_track','previous':'media_previous_track','stop':'media_stop'}.get(action)
             if not service:raise ValueError('Unsupported music action')
+            # A pause or stop asked for here is meant: the stop route must not undo it as an outside pause.
+            if action in ('pause','stop') and self.stop_route:self.stop_route.release(p['id'])
             domain,data='media_player',{'entity_id':target}
         await self.hass.services.async_call(domain,service,data,blocking=True,context=context)
         self.music_players[p['id']]=player

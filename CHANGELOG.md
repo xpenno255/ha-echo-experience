@@ -1,5 +1,11 @@
 # Changes
 
+## 0.12.6 - Stopping a timer keeps the music playing
+
+- "Alexa, stop" for a ringing timer silenced the timer and left the music alone, as intended, but a real Amazon Echo in earshot heard the same words as "stop the music" and paused the Sonos group about a second later from Amazon's side (2026-11-28 07:42, 2026-11-29 19:46 and 19:51). Music Assistant then split the idle group after ten seconds, so the music stayed off and the speakers regrouped on restart. After a stop that was for the alarm or for the Echo's own voice, the stop route now watches the Echo's speakers for eight seconds and starts the music again if one of them is paused in that time. A pause or stop asked of Echo Experience in those seconds ("stop the music", a second "stop", the pause button on the screen) is carried out as before. A pause from the Sonos app or a speaker's own button in those eight seconds is undone too.
+- Each time this happens the log has a warning naming the speaker that was paused, so it can be seen whether another assistant is still answering.
+- No migration. Restart Core after updating.
+
 ## 0.12.5 - "Stop the timer" works with models that say stop
 
 - With Gemma 4 12B, "Alexa, stop timer" asked the timer tool for operation "stop", which it does not have. The tool refused, the model tried "dismiss" (which only silences a ringing alarm) and the Echo said "Sorry, I got stuck on that" while the timer kept running. The timer tool now takes "stop", "end", "delete", "remove" and "clear" as cancel, which silences a ringing alarm first and otherwise cancels the running timer. The words are accepted, not advertised to the model.

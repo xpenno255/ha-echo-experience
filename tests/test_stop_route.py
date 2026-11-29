@@ -191,7 +191,21 @@ class StopOrderTest(unittest.IsolatedAsyncioTestCase):
     """Stop from a relay input: a sounding alarm first, then the answer the Echo is speaking, then the music."""
     async def asyncSetUp(self):
         self.voice=None
-        self.hass=NS(data={},states=NS(get=lambda e:NS(state='playing' if e=='media_player.kitchen' else 'idle',attributes={})),services=NS(async_call=AsyncMock(),has_service=Mock(return_value=True)))
+        self.players={'media_player.kitchen':'playing'}
+        self.tasks=[]
+        self.hass=NS(data={},states=NS(get=lambda e:NS(entity_id=e,state=self.players.get(e,'idle'),attributes={}),is_state=lambda e,state:self.players.get(e,'idle')==state),services=NS(async_call=AsyncMock(),has_service=Mock(return_value=True)),
+                     async_create_task=lambda coro:self.tasks.append(asyncio.ensure_future(coro)))
+        # The watch on the music: what is watched, the state listener and the expiry, as the route set them up.
+        self.watch=None
+        def track(hass,entities,handler):
+            self.watch=NS(entities=list(entities),changed=handler,expired=None,ended=Mock())
+            return self.watch.ended
+        def later(hass,seconds,handler):
+            self.watch.seconds=seconds;self.watch.expired=handler
+            return Mock()
+        patch.object(stop_route,'async_track_state_change_event',track).start()
+        patch.object(stop_route,'async_call_later',later).start()
+        patch.object(stop_route,'GUARD_SETTLE',0).start()
         cfg={'devices':[{'id':'kitchen','name':'Kitchen','satellite':'assist_satellite.kitchen','device_id':'dev-kitchen','music_player':'media_player.kitchen','weather':'weather.home','dashboard':'echo-home/kitchen',
              'native':{'satellite':'assist_satellite.ks','device_id':'dev-ks','node':'ks_echo'},'input_satellites':['assist_satellite.pe']}]}
         self.runtime=Experience(self.hass,validate_profiles(cfg))
@@ -207,6 +221,62 @@ class StopOrderTest(unittest.IsolatedAsyncioTestCase):
         return await self.route.answer(NS(text=text,device_id=device_id,satellite_id=None,context=NS(user_id=None)))
     def called(self):
         return [c.args[1] for c in self.hass.services.async_call.await_args_list]
+    async def paused_from_outside(self,entity='media_player.kitchen',state='paused'):
+        """The speaker reports a pause nobody asked Home Assistant for, as when a real Alexa hears the same stop."""
+        self.players[entity]=state
+        self.watch.changed(NS(data={'new_state':NS(entity_id=entity,state=state)}))
+        await asyncio.gather(*self.tasks)
+
+    # ---- the music a stop was not for
+    async def test_music_paused_from_outside_after_an_alarm_stop_is_resumed(self):
+        self.runtime.dismiss_for_device.return_value={'status':'dismissed','timers':['Pasta']}
+        self.assertEqual(await self.stop(),REPLY_TIMER)
+        self.assertEqual(self.watch.entities,['media_player.kitchen']);self.assertEqual(self.watch.seconds,stop_route.MUSIC_GUARD)
+        with self.assertLogs(stop_route._LOGGER,'WARNING'):await self.paused_from_outside()
+        self.hass.services.async_call.assert_awaited_once_with('media_player','media_play',{'entity_id':'media_player.kitchen'},blocking=True,context=unittest.mock.ANY)
+        self.watch.ended.assert_called_once()
+    async def test_music_paused_from_outside_after_ending_the_answer_is_resumed(self):
+        self.speaking()
+        self.assertEqual(await self.stop(),'')
+        with self.assertLogs(stop_route._LOGGER,'WARNING'):await self.paused_from_outside(state='idle')
+        self.assertEqual(self.called(),['ks_echo_vs_cancel','media_play'])
+    async def test_the_music_is_resumed_once_and_other_changes_are_ignored(self):
+        self.runtime.dismiss_for_device.return_value={'status':'dismissed','timers':['Pasta']}
+        await self.stop()
+        self.watch.changed(NS(data={'new_state':NS(entity_id='media_player.kitchen',state='playing')}))
+        self.watch.changed(NS(data={'new_state':None}))
+        self.assertEqual(self.tasks,[])
+        with self.assertLogs(stop_route._LOGGER,'WARNING'):await self.paused_from_outside()
+        self.watch.changed(NS(data={'new_state':NS(entity_id='media_player.kitchen',state='idle')}))
+        self.assertEqual(len(self.tasks),1)
+    async def test_no_watch_when_nothing_was_playing(self):
+        self.players['media_player.kitchen']='paused'
+        self.runtime.dismiss_for_device.return_value={'status':'dismissed','timers':['Pasta']}
+        self.assertEqual(await self.stop(),REPLY_TIMER)
+        self.assertIsNone(self.watch);self.assertEqual(self.route.guards,{})
+    async def test_the_watch_ends_by_itself(self):
+        self.runtime.dismiss_for_device.return_value={'status':'dismissed','timers':['Pasta']}
+        await self.stop()
+        self.watch.expired(None)
+        self.assertEqual(self.route.guards,{});self.watch.ended.assert_called_once()
+    async def test_a_stop_for_the_music_inside_the_watch_is_not_undone(self):
+        self.runtime.dismiss_for_device.return_value={'status':'dismissed','timers':['Pasta']}
+        await self.stop()
+        self.runtime.dismiss_for_device.return_value={'status':'not_ringing'}
+        self.assertEqual(await self.stop(),REPLY_STOPPED)
+        self.assertEqual(self.route.guards,{});self.watch.ended.assert_called_once()
+        self.assertEqual(self.called(),['media_stop'])
+    async def test_a_pause_asked_of_echo_experience_inside_the_watch_is_not_undone(self):
+        self.runtime.dismiss_for_device.return_value={'status':'dismissed','timers':['Pasta']}
+        await self.stop()
+        self.runtime.stop_route=self.route;self.runtime.publish=AsyncMock()
+        await self.runtime.music(self.runtime.profiles[0],{'action':'pause'})
+        self.assertEqual(self.route.guards,{});self.assertEqual(self.called(),['media_pause'])
+    async def test_unloading_ends_every_watch(self):
+        self.runtime.dismiss_for_device.return_value={'status':'dismissed','timers':['Pasta']}
+        await self.stop()
+        self.route.stop()
+        self.assertEqual(self.route.guards,{})
 
     async def test_a_sounding_alarm_wins_over_speech_and_music(self):
         self.speaking();self.runtime.dismiss_for_device.return_value={'status':'dismissed','timers':['Pasta']}
