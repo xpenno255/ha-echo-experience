@@ -39,6 +39,12 @@ HANDOFF_TIMEOUT = 4
 INTERRUPT_RETRIES = 3
 INTERRUPT_PAUSE = 0.4
 REPLY_UNREACHABLE = "Sorry, I couldn't reach the {name}. Please try again."
+# Unsure of the audio, speech-to-text can hand back its own hint list (stations, artists, rooms, device names)
+# as the transcript: 124 words and 62 commas on 2026-11-30, where the longest real request so far is 12 words
+# with one comma. Anything this long and this full of commas is that list, not something a person said.
+HINT_LIST_WORDS = 30
+HINT_LIST_COMMAS = 12
+REPLY_NOT_HEARD = "Sorry, I didn't catch that."
 # A stop within this long of its wake word ending the Echo's answer was for that answer.
 HUSH_WINDOW = 30
 
@@ -82,6 +88,11 @@ def heard_as_add(text):
     if not ADD_PHRASE.match(normalise(text)):
         return None
     return re.sub(r'^(\W*)\w+', r'\1Add', text, count=1)
+
+
+def looks_like_hint_list(text):
+    """True for a transcript that is speech-to-text's hint list rather than a request."""
+    return (text or '').count(',') >= HINT_LIST_COMMAS and len(normalise(text).split()) >= HINT_LIST_WORDS
 
 
 def sounds_like_timer(words):
@@ -143,6 +154,12 @@ class Relay:
         text = strip_wake_word(user_input.text, relay['wake_words'])
         if not normalise(text):
             return self.reply(user_input)  # the wake word and nothing after it
+        if looks_like_hint_list(text):
+            # The model would answer "I'm not sure what you'd like me to do with that list". The Echo says it did
+            # not hear, as that is what happened, and the input satellite says it when the Echo is down.
+            _LOGGER.warning('Echo Experience relay: speech-to-text returned a list of %d words, not a request; nothing sent to %s', len(normalise(text).split()), p['id'])
+            route = self.runtime.stop_route
+            return self.reply(user_input, await route.voice_on_echo(user_input, REPLY_NOT_HEARD) if route else REPLY_NOT_HEARD)
         # Sentence triggers only run for the default agent, so stop is answered here directly: every plain or
         # music stop, and any other "stop ..." while an alarm is sounding (it silences the alarm).
         kind = stop_kind(text)

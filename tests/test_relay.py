@@ -23,6 +23,9 @@ def config(**extra):
         'native':{'satellite':'assist_satellite.ks','device_id':'dev-ks','node':'ks_echo'},'input_satellites':[PE],
         'ducking':{'players':['media_player.kitchen_a'],'additional_satellites':[PE]},**extra}]}
 
+# The transcript of 2026-11-30 07:43:14, as the speech-to-text container logged it.
+HINT_LIST="Absolute Radio, Smooth Relax, Alice in Chains, Alter Bridge, Audioslave, Black Stone Cherry, Eddie Vedder, Foo Fighters, Guns N' Roses, Mammoth, Metallica, Michael Jackson, Muse, Myles Kennedy and the Conspirators, Nickelback, Oasis, Pearl Jam, R.E.M., Reef, Royal Blood, Slash, Slash's Snakepit, Stone Sour, Boost Hot Water, Washing Machine, Tumble Dryer, Dishwasher, Alexa. Bedroom, Spare Room, Bedroom 2, Hall, Kitchen, Landing, Living Room, Max Room, Studio, Study, Utility, First Floor, Ground Floor, Bedroom Lights, Hall Lights, Kitchen Diner Lights, Landing Lights, Living Room Lights, Studio Lights, Study Lights, Kitchen Sonos Group, Back Garden, Bathroom, Front Garden, Garage, Loft, Garden, Boost Hot Water, Cancel Hot Water Boost, AccuWeather Home RealFeel temperature, Real Feel Temperature, Real Field Temperature, Real feel, Domestic Hot Water, Hot Water Temperature, PirateWeather."
+
 class RelayTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.states={'assist_satellite.ks':NS(state='idle')}
@@ -132,6 +135,23 @@ class RelayTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(relay_module.heard_as_add(heard))
                 await self.relay.process(self.turn(heard))
                 self.assertEqual(self.hass.services.async_call.await_args.args[2]['prompt'],heard)
+    async def test_a_transcript_that_is_the_hint_list_is_not_sent_to_the_model(self):
+        """2026-11-30 07:43: the speech-to-text model returned its own hint list for a weather request."""
+        self.with_timer(running=False)
+        self.runtime.stop_route.voice_on_echo=AsyncMock(return_value='')
+        with self.assertLogs(relay_module._LOGGER,'WARNING'):result=await self.relay.process(self.turn(HINT_LIST))
+        self.runtime.stop_route.voice_on_echo.assert_awaited_once();self.assertEqual(self.runtime.stop_route.voice_on_echo.await_args.args[1],"Sorry, I didn't catch that.")
+        self.assertEqual(result.response.speech['plain']['speech'],'','the Echo said it, so the input satellite stays quiet')
+        self.hass.services.async_call.assert_not_awaited()
+        self.runtime.stop_route.voice_on_echo=AsyncMock(return_value="Sorry, I didn't catch that.")
+        with self.assertLogs(relay_module._LOGGER,'WARNING'):result=await self.relay.process(self.turn(HINT_LIST))
+        self.assertEqual(result.response.speech['plain']['speech'],"Sorry, I didn't catch that.",'with the Echo down the input satellite says it')
+    def test_real_requests_are_not_taken_for_the_hint_list(self):
+        self.assertTrue(relay_module.looks_like_hint_list(HINT_LIST))
+        self.assertTrue(relay_module.looks_like_hint_list(', '.join(HINT_LIST.split(', ')[:14])),'a cut-off list is still the list')
+        for heard in ('Alexa, what temperature should I cook beef burgers in the air fryer?','Add milk, eggs, bread, butter, cheese, apples and tea to the shopping list.',
+                      'Turn on the kitchen lights, the hall lights and the landing lights, and set the living room lights to fifty percent please.','Alexa, play the album Ten by Pearl Jam.',''):
+            with self.subTest(heard=heard):self.assertFalse(relay_module.looks_like_hint_list(heard))
     async def test_misheard_timer_stop_is_left_alone_without_a_timer(self):
         self.with_timer(running=False)
         await self.relay.process(self.turn('Stop time, Matt.'))

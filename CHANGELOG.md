@@ -1,5 +1,11 @@
 # Changes
 
+## 0.12.13 - "Sorry, I didn't catch that" when speech-to-text returns its hint list
+
+- On 2026-11-30 a weather request was transcribed as speech-to-text's own hint list (every station, artist, room and device name: 124 words), and the Echo answered that it did not know what to do with that list. A transcript of 30 or more words with 12 or more commas is now taken for that list: nothing is sent to the model and the Echo says "Sorry, I didn't catch that."
+- `agent.json` carries the Echo Home prompt as changed the same day: general questions go to web search, oddly worded weather questions go to the weather tool, and conversions use `echo_convert`, never Tools for Assist's `unit_convert`.
+- No migration. Restart Core after updating.
+
 ## 0.12.12 - The timer tool takes "action" for "operation"
 
 - Found in the check of 0.12.11: for "Add 30 seconds to the two minute timer" the model called the timer tool with the operation under the name "action", twice, was refused both times and apologised. The tool now takes "action", "command" and "op" as the operation and "duration" as the seconds.
