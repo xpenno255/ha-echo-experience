@@ -245,6 +245,15 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
   result=await tool.async_call(self.hass,NS(tool_name='echo_timer',tool_args={'operation':'stop'}),NS(context=None,device_id=None))
   self.assertFalse(result.error,result.data)
   self.assertEqual([t['id'] for t in self.runtime.ringing_timers(self.profiles[0])],[],'stop while it rings silences the alarm')
+ async def test_the_operation_may_arrive_under_another_argument_name(self):
+  # Seen live 2026-11-30: echo_timer({"action": "add", "name": "two minute timer", "seconds": 30}) was refused twice.
+  tool=next(t for t in await self.tools() if t.name=='echo_timer')
+  running=NS(id='r1',name='Timer',device_id='device-kitchen',seconds_left=100,created_seconds=120,start_hours=0,start_minutes=2,start_seconds=0,is_active=True)
+  self.hass.data[TIMER_DATA]=NS(timers={'r1':running},add_time=Mock())
+  result=await tool.async_call(self.hass,NS(tool_name='echo_timer',tool_args={'action':'add','name':'two minute timer','seconds':30}),NS(context=None,device_id=None))
+  self.assertFalse(result.error,result.data)
+  self.hass.data[TIMER_DATA].add_time.assert_called_once_with('r1',30)
+  self.assertNotIn('action',str(tool.parameters.schema),'the alias is accepted, never advertised')
  async def test_tools_name_their_integration(self):
   self.assertEqual({t.integration for t in await self.tools()},{'echo_experience'})
  async def test_guide_tool_wraps_a_plain_dict_answer(self):

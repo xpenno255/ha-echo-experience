@@ -1,5 +1,10 @@
 # Changes
 
+## 0.12.12 - The timer tool takes "action" for "operation"
+
+- Found in the check of 0.12.11: for "Add 30 seconds to the two minute timer" the model called the timer tool with the operation under the name "action", twice, was refused both times and apologised. The tool now takes "action", "command" and "op" as the operation and "duration" as the seconds.
+- No migration. Restart Core after updating.
+
 ## 0.12.11 - A timer keeps the name of the length it was set for
 
 - Found in the same check: after time is added to a timer, "cancel the two minute timer" no longer found an unnamed timer set for two minutes, because Home Assistant's record of its length grows with the added time. The length a timer was started with is now used.
