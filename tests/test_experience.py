@@ -328,6 +328,27 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
   manager.cancel_timer.assert_called_once_with('r2')
   with self.assertRaisesRegex(ValueError,'No timer named three minute'):
    await self.runtime.execute(self.profiles[0],'timer',{'operation':'cancel','name':'three minute'})
+ async def test_a_timer_is_still_known_by_the_length_it_was_set_for_after_time_is_added(self):
+  """Seen live 2026-11-30: add 30 seconds to an unnamed two minute timer, then "cancel the two-minute timer" found nothing,
+  because Home Assistant's created_seconds grows with added time."""
+  manager=NS(timers={},cancel_timer=Mock());self.hass.data[TIMER_DATA]=manager
+  manager.timers['r1']=NS(id='r1',name='ten minute',device_id='device-kitchen',seconds_left=895,created_seconds=906,start_hours=0,start_minutes=10,start_seconds=0,is_active=True)
+  manager.timers['r2']=NS(id='r2',name='Timer',device_id='device-kitchen',seconds_left=144,created_seconds=147,start_hours=0,start_minutes=2,start_seconds=0,is_active=True)
+  await self.runtime.execute(self.profiles[0],'timer',{'operation':'cancel','name':'two-minute'})
+  manager.cancel_timer.assert_called_once_with('r2')
+  manager.timers['r3']=NS(id='r3',name='Timer',device_id='device-kitchen',seconds_left=80,created_seconds=90,start_hours=None,start_minutes=1,start_seconds=30,is_active=True)
+  manager.cancel_timer.reset_mock()
+  await self.runtime.execute(self.profiles[0],'timer',{'operation':'cancel','name':'ninety second timer'})
+  manager.cancel_timer.assert_called_once_with('r3')
+ async def test_a_timer_the_model_calls_none_is_unnamed(self):
+  manager=NS(timers={},start_timer=Mock(side_effect=lambda **kw:manager.timers.__setitem__('n1',NS(id='n1',name=kw['name'],device_id=kw['device_id'],seconds_left=90,created_seconds=90,is_active=True))));self.hass.data[TIMER_DATA]=manager
+  from custom_components.echo_experience import native
+  with patch.object(native,'start_timer',lambda hass,m,device_id,h,mi,s,name:m.start_timer(device_id=device_id,name=name)),patch.object(self.runtime,'timer_identity',lambda p,origin=None:{'runtime':'native','device_id':'device-kitchen'}):
+   for said in ('None','null','',None):
+    with self.subTest(said=said):
+     manager.timers.clear()
+     await self.runtime.execute(self.profiles[0],'timer',{'operation':'start','seconds':90,**({'name':said} if said is not None else {})})
+     self.assertEqual(manager.start_timer.call_args.kwargs['name'],'Timer')
  async def test_a_timer_of_that_name_wins_over_one_of_that_length(self):
   manager=NS(timers={},cancel_timer=Mock());self.hass.data[TIMER_DATA]=manager
   manager.timers['r1']=NS(id='r1',name='five-minute',device_id='device-kitchen',seconds_left=250,created_seconds=300,is_active=True)

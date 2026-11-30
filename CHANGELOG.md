@@ -1,5 +1,11 @@
 # Changes
 
+## 0.12.11 - A timer keeps the name of the length it was set for
+
+- Found in the same check: after time is added to a timer, "cancel the two minute timer" no longer found an unnamed timer set for two minutes, because Home Assistant's record of its length grows with the added time. The length a timer was started with is now used.
+- The model sometimes names a timer "None"; such a timer is unnamed, as one with no name is.
+- No migration. Restart Core after updating.
+
 ## 0.12.10 - "Add 30 seconds" when the model sends the amount as the name
 
 - Found in the check after installing 0.12.9: for "Add 30 seconds" the model sometimes sends the timer tool the name "30 seconds" as well as the amount, and the tool answered that no timer has that name. A name that is only the amount being added, and that no timer answers to, is now read as the amount. A timer called just "timer" means whichever timer there is when none is unnamed.

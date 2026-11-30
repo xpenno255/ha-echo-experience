@@ -540,7 +540,9 @@ class Experience:
                 before=set(manager.timers)
                 hours,remainder=divmod(seconds,3600)
                 minutes,secs=divmod(remainder,60)
-                name=(normalize_timer_name(args.get('name')) or 'Timer')[:80]
+                name=normalize_timer_name(args.get('name'))
+                # The model sends "None" or "null" as text for a timer without a name.
+                name=('Timer' if name in ('','none','null') else name)[:80]
                 target=self.timer_identity(p,origin)
                 if target['runtime']=='native':
                     native.start_timer(self.hass,manager,target['device_id'],hours,minutes,secs,name)
@@ -571,7 +573,7 @@ class Experience:
                 timer=manager.timers.get(requested)
                 if timer is None and not requested:
                     own=[t for t in manager.timers.values() if t.device_id in device_ids(p)]
-                    matches=match_timers(args.get('name'),own,lambda t:t.name,lambda t:getattr(t,'created_seconds',None))
+                    matches=match_timers(args.get('name'),own,lambda t:t.name,set_for)
                     # "Add 30 seconds" arrives from the model as name "30 seconds", seconds 30: a name that is just the
                     # amount being added, and that no timer answers to, is the amount again and not a name.
                     if op=='add' and not matches and spoken_seconds(timer_words(args.get('name')))==int(args.get('seconds') or 60):matches=own
@@ -591,6 +593,13 @@ class Experience:
             await self.publish(p,'timers')
             return {'timers':self.timers(p),'ringing':self.ringing_timers(p),'status':'completed',**extra}
         raise ValueError('Unsupported action')
+
+def set_for(timer):
+    """The length a timer was started with. Adding time moves Home Assistant's created_seconds, so "the two minute
+    timer" is told by the hours, minutes and seconds it was asked for, which never change."""
+    asked=[getattr(timer,k,None) for k in ('start_hours','start_minutes','start_seconds')]
+    if any(v is not None for v in asked):return (asked[0] or 0)*3600+(asked[1] or 0)*60+(asked[2] or 0)
+    return getattr(timer,'created_seconds',None)
 
 def describe_timers(timers):
     """Speakable list for the model: name and time left, e.g. "'Pasta' (4 min 10 s left), an unnamed timer (55 s left)"."""
