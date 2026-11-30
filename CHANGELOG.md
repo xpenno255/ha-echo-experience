@@ -1,5 +1,10 @@
 # Changes
 
+## 0.12.10 - "Add 30 seconds" when the model sends the amount as the name
+
+- Found in the check after installing 0.12.9: for "Add 30 seconds" the model sometimes sends the timer tool the name "30 seconds" as well as the amount, and the tool answered that no timer has that name. A name that is only the amount being added, and that no timer answers to, is now read as the amount. A timer called just "timer" means whichever timer there is when none is unnamed.
+- No migration. Restart Core after updating.
+
 ## 0.12.9 - Timers: add any amount, names match however the number is said
 
 Three timer requests failed one after another on 2026-11-29 (20:47 to 20:49).

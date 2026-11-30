@@ -343,6 +343,27 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
   manager.add_time.reset_mock()
   result=await self.runtime.execute(self.profiles[0],'timer',{'operation':'add','name':'five minute timer'})
   manager.add_time.assert_called_once_with('r1',60);self.assertEqual(result['added_seconds'],60)
+  # Seen live 2026-11-30: the model sends the amount as the name too, or calls the timer "timer".
+  for args in ({'name':'30 seconds','seconds':30},{'name':'thirty-second timer','seconds':30},{'name':'timer','seconds':30},{'name':'the timer','seconds':30}):
+   with self.subTest(args=args):
+    manager.add_time.reset_mock()
+    await self.runtime.execute(self.profiles[0],'timer',{'operation':'add',**args})
+    manager.add_time.assert_called_once_with('r1',30)
+  manager.timers['r2']=NS(id='r2',name='Pasta',device_id='device-kitchen',seconds_left=500,created_seconds=600,is_active=True)
+  with self.assertRaisesRegex(ValueError,'Several timers match'):await self.runtime.execute(self.profiles[0],'timer',{'operation':'add','name':'30 seconds','seconds':30})
+  with self.assertRaisesRegex(ValueError,'No timer named 2 minutes'):await self.runtime.execute(self.profiles[0],'timer',{'operation':'add','name':'2 minutes','seconds':30})
+  manager.add_time.reset_mock()
+  await self.runtime.execute(self.profiles[0],'timer',{'operation':'add','name':'pasta','seconds':45})
+  manager.add_time.assert_called_once_with('r2',45)
+ async def test_the_timer_means_whichever_there_is_unless_one_is_unnamed(self):
+  manager=NS(timers={},cancel_timer=Mock());self.hass.data[TIMER_DATA]=manager
+  manager.timers['r1']=NS(id='r1',name='five-minute',device_id='device-kitchen',seconds_left=250,created_seconds=300,is_active=True)
+  await self.runtime.execute(self.profiles[0],'timer',{'operation':'cancel','name':'timer'})
+  manager.cancel_timer.assert_called_once_with('r1')
+  manager.cancel_timer.reset_mock()
+  manager.timers['r2']=NS(id='r2',name='Timer',device_id='device-kitchen',seconds_left=50,created_seconds=60,is_active=True)
+  await self.runtime.execute(self.profiles[0],'timer',{'operation':'cancel','name':'timer'})
+  manager.cancel_timer.assert_called_once_with('r2')
  def test_timer_names_as_comparable_words(self):
   from custom_components.echo_experience.core import timer_words, spoken_seconds
   for name,words in {'Thirty-second timer':['30','second'],'30 seconds':['30','second'],'twenty five minutes':['25','minute'],'a minute':['1','minute'],'an hour timer':['1','hour'],

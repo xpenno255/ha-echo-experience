@@ -226,6 +226,8 @@ def match_timers(wanted,timers,name,seconds):
     if not key:return list(timers)
     named=[t for t in timers if timer_words(name(t))==key]
     if named:return named
+    # "The timer" names none in particular: with no unnamed timer (those are called Timer) it means whichever there is.
+    if key==['timer']:return list(timers)
     length=spoken_seconds(key)
     if length is None:return []
     return [t for t in timers if seconds(t) is not None and int(seconds(t))==length]
