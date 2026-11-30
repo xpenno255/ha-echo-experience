@@ -185,3 +185,47 @@ def normalize_timer_name(name):
     """Treat the optional spoken suffix 'timer' consistently without fuzzy matching."""
     text=' '.join(str(name or '').casefold().split())
     return re.sub(r'\s+timer$', '', text).strip()
+
+TIMER_UNITS={'second':1,'seconds':1,'sec':1,'secs':1,'minute':60,'minutes':60,'min':60,'mins':60,'hour':3600,'hours':3600,'hr':3600,'hrs':3600}
+UNIT_NAMES={1:'second',60:'minute',3600:'hour'}
+NUMBER_ONES=dict(zip('zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen'.split(),range(20)))
+NUMBER_TENS=dict(zip('twenty thirty forty fifty sixty seventy eighty ninety'.split(),range(20,100,10)))
+
+def timer_words(name):
+    """A timer name as comparable words: "Thirty-second timer", "30 seconds" and "the 30 second" are all
+    ['30','second']. Speech-to-text writes a number as a word one time and as digits the next, and the model names
+    a timer after its length either way, so the spelling must not decide whether a name matches."""
+    words=re.sub(r'[^\w\s]',' ',normalize_timer_name(name)).split()
+    out=[];tens=False
+    for i,word in enumerate(words):
+        after=words[i+1] if i+1<len(words) else ''
+        was_tens,tens=tens,False
+        if word in NUMBER_TENS:out.append(str(NUMBER_TENS[word]));tens=True
+        elif word in NUMBER_ONES:
+            if was_tens and 0<NUMBER_ONES[word]<10:out[-1]=str(int(out[-1])+NUMBER_ONES[word])
+            else:out.append(str(NUMBER_ONES[word]))
+        elif word in TIMER_UNITS:out.append(UNIT_NAMES[TIMER_UNITS[word]])
+        elif word in ('a','an'):
+            if after in TIMER_UNITS:out.append('1')
+        elif word not in ('the','my','and'):out.append(word)
+    return out
+
+def spoken_seconds(words):
+    """The length a name states ("1 minute 30 second" is 90), or None when it is not purely a length."""
+    if not words or len(words)%2:return None
+    total=0
+    for number,unit in zip(words[::2],words[1::2]):
+        if not number.isdigit() or unit not in UNIT_NAMES.values():return None
+        total+=int(number)*next(k for k,v in UNIT_NAMES.items() if v==unit)
+    return total
+
+def match_timers(wanted,timers,name,seconds):
+    """The timers a spoken name means: all of them when no name was given, else those with that name, else, when
+    the name is a length ("the thirty-second timer"), those that were set for that long."""
+    key=timer_words(wanted)
+    if not key:return list(timers)
+    named=[t for t in timers if timer_words(name(t))==key]
+    if named:return named
+    length=spoken_seconds(key)
+    if length is None:return []
+    return [t for t in timers if seconds(t) is not None and int(seconds(t))==length]

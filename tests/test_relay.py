@@ -113,6 +113,25 @@ class RelayTest(unittest.IsolatedAsyncioTestCase):
                 await self.relay.process(self.turn(heard))
                 self.runtime.stop_route.handle.assert_awaited_once()
         self.hass.services.async_call.assert_not_awaited()
+    async def test_add_heard_as_at_is_sent_on_as_add_while_a_timer_runs(self):
+        """2026-11-29: "Add 30 seconds on the timer" arrived as "At 30 seconds on the timer." and became a new timer."""
+        self.with_timer()
+        for heard,sent in {'At 30 seconds on the timer.':'Add 30 seconds on the timer.','And five minutes.':'Add five minutes.','Had a minute to the pasta timer':'Add a minute to the pasta timer',
+                           'at thirty seconds':'Add thirty seconds','Ad 2 more minutes':'Add 2 more minutes','At twenty five seconds to the timer':'Add twenty five seconds to the timer'}.items():
+            with self.subTest(heard=heard):
+                await self.relay.process(self.turn(heard))
+                self.assertEqual(self.hass.services.async_call.await_args.args[2]['prompt'],sent)
+    async def test_add_heard_as_at_is_left_alone_without_a_timer(self):
+        self.with_timer(running=False)
+        await self.relay.process(self.turn('At 30 seconds on the timer.'))
+        self.assertEqual(self.hass.services.async_call.await_args.args[2]['prompt'],'At 30 seconds on the timer.')
+    async def test_other_phrases_are_not_taken_for_add(self):
+        self.with_timer()
+        for heard in ('Add 30 seconds.','At 5 minutes past six wake me','And turn on the kitchen lights','At the weekend','And 30 seconds later it broke','Set a 30 second timer','At 30','And a minute steak recipe'):
+            with self.subTest(heard=heard):
+                self.assertIsNone(relay_module.heard_as_add(heard))
+                await self.relay.process(self.turn(heard))
+                self.assertEqual(self.hass.services.async_call.await_args.args[2]['prompt'],heard)
     async def test_misheard_timer_stop_is_left_alone_without_a_timer(self):
         self.with_timer(running=False)
         await self.relay.process(self.turn('Stop time, Matt.'))

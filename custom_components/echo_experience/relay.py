@@ -18,6 +18,7 @@ from homeassistant.helpers.event import async_track_state_change_event
 from . import native
 from .core import identity, input_satellites
 from .stop_route import COMMANDS, STOP_LEAD, normalise, stop_kind
+from .core import NUMBER_ONES, NUMBER_TENS, TIMER_UNITS
 
 _LOGGER = logging.getLogger(__name__)
 STOP_PHRASES = {c.casefold() for c in COMMANDS}
@@ -66,6 +67,21 @@ def strip_wake_word(text, words):
             break
         rest = shorter
     return text if rest == text else rest[:1].upper() + rest[1:]
+
+
+# "Add 30 seconds on the timer" comes back from speech-to-text as "At 30 seconds on the timer." (2026-11-29), which
+# the model took for a new 30 second timer. A first word that is "add" misheard, then an amount of time and nothing
+# else but which timer, is sent on as "Add ..." while this Echo has a timer running.
+ADD_MISHEARD = ('at', 'and', 'had', 'ad', 'adds', 'added', 'ed', 'ads')
+_NUMBER = r'(?:\d+|a|an|another|' + '|'.join([*NUMBER_TENS, *NUMBER_ONES]) + r')(?: (?:' + '|'.join(list(NUMBER_ONES)[1:10]) + r'))?'
+ADD_PHRASE = re.compile(r'^(?:' + '|'.join(ADD_MISHEARD) + r') ' + _NUMBER + r'(?: more)? (?:' + '|'.join(TIMER_UNITS) + r')(?: more)?(?: (?:on|to|onto|for) .*)?$')
+
+
+def heard_as_add(text):
+    """The phrase with "Add" put back when its first word is "add" misheard, else None."""
+    if not ADD_PHRASE.match(normalise(text)):
+        return None
+    return re.sub(r'^(\W*)\w+', r'\1Add', text, count=1)
 
 
 def sounds_like_timer(words):
@@ -142,6 +158,10 @@ class Relay:
             # this Echo the intent is clear enough to say it plainly; without one the words go on unchanged.
             _LOGGER.info('Echo Experience relay: %r taken as %r for %s', text, TIMER_STOP, p['id'])
             text = TIMER_STOP
+        added = heard_as_add(text)
+        if added and self.runtime.timers(p):
+            _LOGGER.info('Echo Experience relay: %r taken as %r for %s', text, added, p['id'])
+            text = added
         service = vs_service(self.hass, p, 'vs_show')
         if service:
             data = {'prompt': text, 'speak': True, 'pipeline': relay['pipeline'], 'duration': relay['duration']}

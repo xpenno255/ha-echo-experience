@@ -1,5 +1,15 @@
 # Changes
 
+## 0.12.9 - Timers: add any amount, names match however the number is said
+
+Three timer requests failed one after another on 2026-11-29 (20:47 to 20:49).
+
+- "Add 30 seconds" added a minute, because the timer tool could only add a minute. It now adds the amount asked for (a minute when none is given) and reports the amount so the answer says it.
+- "Delete thirty-second timer" was refused while a timer named "30 seconds" was running: names had to match letter for letter. A name now matches however its number is written or said ("thirty-second", "30 seconds", "the 30 second timer"), and a name that is a length ("the two minute timer") means the timer set for that long when none has that name.
+- "Add 30 seconds on the timer" was transcribed as "At 30 seconds on the timer" and became a new 30 second timer. While the Echo has a timer running, a request that is "at", "and" or "had" followed by an amount of time (and nothing else but which timer) is sent to the model as "Add ...".
+- When a name matches no timer or several, the Echo no longer asks which one was meant (nothing can hear the reply): it says which timers there are and that the request can be said again with one of those names.
+- No migration. Restart Core after updating.
+
 ## 0.12.8 - The music really does come back after a timer stop
 
 - 0.12.6 and 0.12.7 did not fix it. 0.12.7 pressed play on the Music Assistant group the moment the first Sonos speaker reported the outside pause, half a second before Music Assistant's own player had noticed, and Music Assistant ignored a play it thought it did not need: in the live test the music stayed off and the group split. The watch is now on the one player that was carrying the music, and play is sent when that player reports the pause. Tried on the kitchen group: same track, same position, all three speakers playing about 3.5 seconds after the pause, group intact.

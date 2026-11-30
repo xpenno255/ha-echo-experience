@@ -299,11 +299,58 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
   self.assertIn('call echo_timer again with the same operation and no name',message)
   self.assertNotIn('Tea',message,'another Echo\'s timers are never listed')
   manager.timers['r2']=NS(id='r2',name='Pasta',device_id='device-kitchen',seconds_left=5,created_seconds=600,is_active=False)
-  with self.assertRaisesRegex(ValueError,r"Timers on this Echo: an unnamed timer \(1 min 28 s left\), 'Pasta' \(5 s left, paused\)\. Ask the user"):
+  with self.assertRaisesRegex(ValueError,r"Timers on this Echo: an unnamed timer \(1 min 28 s left\), 'Pasta' \(5 s left, paused\)\. Do not ask a question"):
    await self.runtime.execute(self.profiles[0],'timer',{'operation':'cancel','name':'Matt'})
-  with self.assertRaisesRegex(ValueError,'Several timers match: .*Ask the user which one'):
+  with self.assertRaisesRegex(ValueError,'Several timers match: .*Do not ask a question'):
    await self.runtime.execute(self.profiles[0],'timer',{'operation':'cancel'})
   manager.cancel_timer.assert_not_called()
+ async def test_a_timer_name_matches_however_its_number_is_spelt(self):
+  """2026-11-29: "Delete thirty-second timer" did not match the timer the model had named "30 seconds"."""
+  manager=NS(timers={},cancel_timer=Mock());self.hass.data[TIMER_DATA]=manager
+  manager.timers['r1']=NS(id='r1',name='five-minute',device_id='device-kitchen',seconds_left=250,created_seconds=300,is_active=True)
+  manager.timers['r2']=NS(id='r2',name='30 seconds',device_id='device-kitchen',seconds_left=22,created_seconds=30,is_active=True)
+  for said in ('thirty-second','Thirty second timer','30-second','the 30 second timer','thirty seconds'):
+   with self.subTest(said=said):
+    manager.cancel_timer.reset_mock()
+    await self.runtime.execute(self.profiles[0],'timer',{'operation':'cancel','name':said})
+    manager.cancel_timer.assert_called_once_with('r2')
+  manager.cancel_timer.reset_mock()
+  await self.runtime.execute(self.profiles[0],'timer',{'operation':'cancel','name':'5 minute'})
+  manager.cancel_timer.assert_called_once_with('r1')
+ async def test_a_length_names_the_timer_set_for_that_long(self):
+  manager=NS(timers={},cancel_timer=Mock());self.hass.data[TIMER_DATA]=manager
+  manager.timers['r1']=NS(id='r1',name='Timer',device_id='device-kitchen',seconds_left=88,created_seconds=120,is_active=True)
+  manager.timers['r2']=NS(id='r2',name='Pasta',device_id='device-kitchen',seconds_left=500,created_seconds=600,is_active=True)
+  await self.runtime.execute(self.profiles[0],'timer',{'operation':'cancel','name':'two minute'})
+  manager.cancel_timer.assert_called_once_with('r1')
+  manager.cancel_timer.reset_mock()
+  await self.runtime.execute(self.profiles[0],'timer',{'operation':'cancel','name':'the ten-minute timer'})
+  manager.cancel_timer.assert_called_once_with('r2')
+  with self.assertRaisesRegex(ValueError,'No timer named three minute'):
+   await self.runtime.execute(self.profiles[0],'timer',{'operation':'cancel','name':'three minute'})
+ async def test_a_timer_of_that_name_wins_over_one_of_that_length(self):
+  manager=NS(timers={},cancel_timer=Mock());self.hass.data[TIMER_DATA]=manager
+  manager.timers['r1']=NS(id='r1',name='five-minute',device_id='device-kitchen',seconds_left=250,created_seconds=300,is_active=True)
+  manager.timers['r2']=NS(id='r2',name='Pasta',device_id='device-kitchen',seconds_left=290,created_seconds=300,is_active=True)
+  await self.runtime.execute(self.profiles[0],'timer',{'operation':'cancel','name':'five minute'})
+  manager.cancel_timer.assert_called_once_with('r1')
+ async def test_add_puts_on_the_amount_asked_for(self):
+  """2026-11-29: "Add 30 seconds" added a minute, the only amount the tool knew."""
+  manager=NS(timers={},add_time=Mock());self.hass.data[TIMER_DATA]=manager
+  manager.timers['r1']=NS(id='r1',name='five-minute',device_id='device-kitchen',seconds_left=190,created_seconds=300,is_active=True)
+  result=await self.runtime.execute(self.profiles[0],'timer',{'operation':'add','seconds':30})
+  manager.add_time.assert_called_once_with('r1',30);self.assertEqual(result['added_seconds'],30)
+  manager.add_time.reset_mock()
+  result=await self.runtime.execute(self.profiles[0],'timer',{'operation':'add','name':'five minute timer'})
+  manager.add_time.assert_called_once_with('r1',60);self.assertEqual(result['added_seconds'],60)
+ def test_timer_names_as_comparable_words(self):
+  from custom_components.echo_experience.core import timer_words, spoken_seconds
+  for name,words in {'Thirty-second timer':['30','second'],'30 seconds':['30','second'],'twenty five minutes':['25','minute'],'a minute':['1','minute'],'an hour timer':['1','hour'],
+                     'the pasta timer':['pasta'],'my eggs':['eggs'],'one minute and thirty seconds':['1','minute','30','second'],'Timer':['timer'],'the timer':[],'':[],None:[]}.items():
+   with self.subTest(name=name):self.assertEqual(timer_words(name),words)
+  self.assertEqual(spoken_seconds(['1','minute','30','second']),90);self.assertEqual(spoken_seconds(['2','hour']),7200)
+  for words in (['pasta'],['30'],['30','second','pasta'],[]):
+   with self.subTest(words=words):self.assertIsNone(spoken_seconds(words))
  async def test_dismiss_service_scopes_to_origin_device_and_never_cancels_running(self):
   self.assertEqual(await self.runtime.dismiss_for_device('unknown'),{'status':'unknown_device'})
   self.assertEqual(await self.runtime.dismiss_for_device('device-kitchen'),{'status':'not_ringing'})

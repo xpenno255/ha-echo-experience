@@ -19,7 +19,7 @@ from .music import resolve_music, library_station
 from .music_fallback import resolve_with_fallback
 from .music_backend import MusicBackend
 from .ducking import DuckingManager
-from .core import validate_profiles, route_profile, convert, VIEWS, normalize_timer_name, apply_profile_options, identity, identities, match_identity, satellites, device_ids, runtime_overrides, input_satellites
+from .core import validate_profiles, route_profile, convert, VIEWS, normalize_timer_name, match_timers, apply_profile_options, identity, identities, match_identity, satellites, device_ids, runtime_overrides, input_satellites
 from . import frontend, dashboard, native
 from .stop_route import StopRoute
 from .screen_hold import ScreenHold
@@ -319,8 +319,7 @@ class Experience:
         """Silence this device's ringing alarm, never another Echo's. Callers with a validated owner map pass the profile."""
         p=profile or self.profile_for_device(device_id)
         if not p:return {'status':'unknown_device'}
-        wanted=normalize_timer_name(name)
-        ringing=[t for t in self.ringing_timers(p) if not wanted or normalize_timer_name(t['name'])==wanted]
+        ringing=match_timers(name,self.ringing_timers(p),lambda t:t['name'],lambda t:t.get('total_seconds'))
         if not ringing:return {'status':'not_ringing'}
         result=await self.dismiss(p,ringing)
         if result['status']=='dismissed':await self.publish(p,'timers')
@@ -532,6 +531,7 @@ class Experience:
             if not manager:raise ValueError('Timer manager unavailable')
             op=args.get('operation','start')
             if op not in ('status','start','pause','resume','cancel','dismiss','add'):raise ValueError('Unsupported timer operation')
+            extra={}
             if op=='status':
                 return {'timers':self.timers(p),'ringing':self.ringing_timers(p)}
             if op=='start':
@@ -551,7 +551,7 @@ class Experience:
             else:
                 wanted=normalize_timer_name(args.get('name'))
                 requested=args.get('timer_id')
-                ringing=[t for t in self.ringing_timers(p) if (t['id']==requested if requested else (not wanted or normalize_timer_name(t['name'])==wanted))]
+                ringing=[t for t in self.ringing_timers(p) if t['id']==requested] if requested else match_timers(args.get('name'),self.ringing_timers(p),lambda t:t['name'],lambda t:t.get('total_seconds'))
                 if ringing and op in ('cancel','dismiss'):
                     result=await self.dismiss(p,ringing)
                     if result['status']=='dismissed':
@@ -571,18 +571,22 @@ class Experience:
                 timer=manager.timers.get(requested)
                 if timer is None and not requested:
                     own=[t for t in manager.timers.values() if t.device_id in device_ids(p)]
-                    matches=[t for t in own if not wanted or normalize_timer_name(t.name)==wanted]
+                    matches=match_timers(args.get('name'),own,lambda t:t.name,lambda t:getattr(t,'created_seconds',None))
                     if not matches:raise ValueError(timer_mismatch(wanted,own))
-                    if len(matches)>1:raise ValueError('Several timers match: '+describe_timers(matches)+'. Ask the user which one they mean, then call echo_timer again with its name.')
+                    if len(matches)>1:raise ValueError('Several timers match: '+describe_timers(matches)+'. '+SAY_AGAIN)
                     timer=matches[0]
                 if timer is None or timer.device_id not in device_ids(p):raise ValueError('This timer does not belong to this Echo')
                 if op=='cancel':manager.cancel_timer(timer.id)
                 elif op=='pause':manager.pause_timer(timer.id)
                 elif op=='resume':manager.unpause_timer(timer.id)
-                elif op=='add':manager.add_time(timer.id,60)
+                elif op=='add':
+                    # The amount asked for; a bare "add time" is a minute.
+                    added=int(args.get('seconds') or 60)
+                    manager.add_time(timer.id,added)
+                    extra={'added_seconds':added,'note':'Say how much was added, in the words of this amount.'}
                 else:raise ValueError('Unsupported timer operation')
             await self.publish(p,'timers')
-            return {'timers':self.timers(p),'ringing':self.ringing_timers(p),'status':'completed'}
+            return {'timers':self.timers(p),'ringing':self.ringing_timers(p),'status':'completed',**extra}
         raise ValueError('Unsupported action')
 
 def describe_timers(timers):
@@ -596,14 +600,18 @@ def describe_timers(timers):
         return f'{label} ({left(t.seconds_left)} left'+(', paused)' if not t.is_active else ')')
     return ', '.join(one(t) for t in timers)
 
+# Nothing can hear an answer to a question (a reply needs the wake word, which starts a new conversation), so a
+# request the tool cannot place is answered with what exists and how to say it again.
+SAY_AGAIN='Do not ask a question. Tell the user which timers there are and that they can say the request again with one of those names.'
+
 def timer_mismatch(wanted,own):
     """Tool error for a timer request that matched nothing. It names what does exist and the next step,
     so the model can act on the request (often a misheard name) or ask, without having to puzzle it out."""
     if not own:return 'No timer is running or ringing on this Echo'+(f' named {wanted}' if wanted else '')+'. Tell the user there is no timer.'
     if len(own)==1:
         return (f'No timer named {wanted}. The only timer on this Echo is {describe_timers(own)}. The name was probably misheard: '
-                'if the request fits this timer, call echo_timer again with the same operation and no name; otherwise ask the user which timer they mean.')
-    return f'No timer named {wanted}. Timers on this Echo: {describe_timers(own)}. Ask the user which one they mean.'
+                'if the request fits this timer, call echo_timer again with the same operation and no name; otherwise say there is no timer of that name and name this one. Do not ask a question.')
+    return f'No timer named {wanted}. Timers on this Echo: {describe_timers(own)}. '+SAY_AGAIN
 
 def user_said():
     """The user's latest words in the conversation this tool call belongs to, or '' outside one.
@@ -696,7 +704,7 @@ class ExperienceAPI(llm.API):
         if p:
             speakers=', '.join(x['name'] for x in p['speakers'])
             tools.extend([
-                ActionTool(self.runtime,p,'echo_timer','Manage native voice timers on THIS Echo only. Start a named timer with a duration in seconds; status lists running timers with remaining seconds plus any ringing (finished) alarms. Pause, resume, cancel or add one minute using its name (omit only if exactly one exists). A finished timer whose alarm is sounding is no longer running: "stop", "stop the timer", "dismiss" or "cancel" while it rings means dismiss. cancel silences a ringing alarm first and otherwise cancels the running timer; dismiss only silences alarms. Never create or guess timer.* entities.',{vol.Required('operation'):vol.In(['start','status','pause','resume','cancel','dismiss','add']),vol.Optional('name'):str,vol.Optional('seconds'):vol.All(vol.Coerce(int),vol.Range(min=1,max=86400))},value_aliases={'operation':TIMER_OPERATION_ALIASES}),
+                ActionTool(self.runtime,p,'echo_timer','Manage native voice timers on THIS Echo only. Start a named timer with a duration in seconds; status lists running timers with remaining seconds plus any ringing (finished) alarms. Pause, resume or cancel a timer using its name (omit only if exactly one exists). add puts more time on a running timer: seconds is the amount to add (60 when the user gives no amount), name as for the others; never start a new timer for "add 30 seconds". A finished timer whose alarm is sounding is no longer running: "stop", "stop the timer", "dismiss" or "cancel" while it rings means dismiss. cancel silences a ringing alarm first and otherwise cancels the running timer; dismiss only silences alarms. Never create or guess timer.* entities.',{vol.Required('operation'):vol.In(['start','status','pause','resume','cancel','dismiss','add']),vol.Optional('name'):str,vol.Optional('seconds'):vol.All(vol.Coerce(int),vol.Range(min=1,max=86400))},value_aliases={'operation':TIMER_OPERATION_ALIASES}),
                 ActionTool(self.runtime,p,'echo_weather','Get the local forecast and display it on THIS Echo. Use for weather and rain questions. Choose today, tomorrow, next_hours (12 hours), or week.',{vol.Optional('period',default='today'):vol.In(['today','tomorrow','next_hours','week'])}),
                 ActionTool(self.runtime,p,'echo_convert','Calculate a unit conversion exactly and display the result. Arguments: value (the number to convert), from_unit and to_unit. Use for temperatures, weights, volumes and length/distance (millimetres, centimetres, metres, kilometres, inches, feet, yards, miles). Both singular and plural unit names are accepted. Plain cups, pints and fluid ounces are taken as metric cup, UK pint and UK fl oz unless a standard is stated; the note in the result says which, so say it. Never assume ingredient density.',{vol.Required('value'):vol.Coerce(float),vol.Required('from_unit'):str,vol.Required('to_unit'):str},aliases={'amount':'value'}),
                 ActionTool(self.runtime,p,'echo_music','Play music/radio or control playback on this Echo. Default is its selected music speaker. Optional speaker must be one of: '+speakers+'. Always set media_type for play/search: track for a song, album for an album, artist only when query is the band/artist name. The artist field is a separate filter; naming a performer does not make a song an artist request. Put only the title in query and the performer in artist. For album requests use query for the album title and omit the album field; album is only a filter for a track. Only set version if the user explicitly requests one. Standard studio releases are preferred automatically; do not ask about remasters or editions before calling this tool. Search resolves a title without playing. Play resolves tracks/artists/albums before queuing. "Play songs by X", "play some X", "play music by X" and "shuffle X" are artist requests: media_type artist, query X. Every play sets shuffle: artists shuffle by default, songs/albums play in order; pass shuffle true or false only when the user says so (e.g. "shuffle the album Y" is play, album, shuffle true). For "shuffle this", "shuffle on" or "stop shuffling" use action shuffle with shuffle true/false; it applies to what is playing now. Report shuffle only from the returned shuffle field. Pause/resume/next/previous/stop/shuffle act on whatever is currently playing on this Echo speaker, including music started from the Sonos app. If status is needs_clarification or not_found, ask a short question using the result; nothing has played. Never guess a URI. volume is 0–100.',{vol.Required('action'):vol.In(['play','search','pause','resume','next','previous','stop','volume','shuffle']),vol.Optional('shuffle'):bool,vol.Optional('query'):str,vol.Optional('media_type'):vol.In(['track','artist','album','playlist','radio','podcast']),vol.Optional('artist'):str,vol.Optional('album'):str,vol.Optional('version'):str,vol.Optional('speaker'):str,vol.Optional('volume'):vol.All(vol.Coerce(float),vol.Range(min=0,max=100))}),
