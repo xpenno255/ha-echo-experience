@@ -21,6 +21,7 @@ from homeassistant.helpers.storage import Store
 
 from . import native
 from .core import identities, match_identity
+from .timer_bridge import settle
 
 STORE_KEY = 'echo_experience.timers'
 # Timer events drive the journal; this catches a change no event reported.
@@ -174,9 +175,9 @@ class TimerJournal:
                 left = int(record.get('seconds_left') or 0)
                 if left <= 0:
                     return
-            timer_id = native.start_timer(self.hass, manager, record['device_id'], left // 3600, left % 3600 // 60, left % 60, name)
+            timer_id = await settle(native.start_timer(self.hass, manager, record['device_id'], left // 3600, left % 3600 // 60, left % 60, name))
             if not record.get('is_active'):
-                manager.pause_timer(timer_id)
+                await settle(manager.pause_timer(timer_id))
             _LOGGER.info('Echo Experience: brought back the %s with %d s left%s', f'{name} timer' if name else 'timer', left,
                          '' if record.get('is_active') else ' (paused)')
         except Exception as err:  # noqa: BLE001 - one timer that cannot come back must not stop the others

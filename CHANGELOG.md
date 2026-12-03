@@ -1,5 +1,12 @@
 # Changes
 
+## 0.12.14 - Timers work again on Home Assistant 2026.12
+
+- Home Assistant 2026.12 keeps the timers of an ESPHome voice satellite in a new timer list entity. The Kiosk no longer registers with the old timer manager, so from the update on every timer request on a Kiosk Echo was answered "The action failed" and nothing was started. Timers on a Kiosk are now started, listed, paused, resumed, cancelled and given more time in its timer list. Timers of the browser runtime, and every timer on Home Assistant 2026.11 and earlier, go through the timer manager as before.
+- After a Core restart the journal brings timers back into the timer list, tells the Kiosk its old copies are gone over the list's own connection, and waits for the Kiosk to reconnect first: a timer started on the list of a disconnected Kiosk would count down in Home Assistant and never ring.
+- Not covered: reloading the ESPHome integration now clears a Kiosk's running timers (a Home Assistant change), and the journal only brings timers back after a restart of Home Assistant.
+- No migration. Restart Core after updating.
+
 ## 0.12.13 - "Sorry, I didn't catch that" when speech-to-text returns its hint list
 
 - On 2026-11-30 a weather request was transcribed as speech-to-text's own hint list (every station, artist, room and device name: 124 words), and the Echo answered that it did not know what to do with that list. A transcript of 30 or more words with 12 or more commas is now taken for that list: nothing is sent to the model and the Echo says "Sorry, I didn't catch that."

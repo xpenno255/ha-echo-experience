@@ -24,6 +24,7 @@ from . import frontend, dashboard, native
 from .stop_route import StopRoute
 from .screen_hold import ScreenHold
 from .timer_journal import TimerJournal
+from .timer_bridge import Timers, settle
 from .relay import WakeCue
 
 DOMAIN='echo_experience'
@@ -166,11 +167,17 @@ class Experience:
         return any(t is not None for t in popped)
 
     def timer_manager(self):
-        """Home Assistant's own timer manager (intent component), or None before it has loaded."""
-        return self.hass.data.get(TIMER_DATA)
+        """Home Assistant's voice timers, from the intent component's timer manager and from the timer list entities
+        of this integration's devices (2026.12 on), or None before either exists."""
+        manager=self.hass.data.get(TIMER_DATA)
+        devices=[i['device_id'] for p in self.profiles for i in identities(p)]
+        bridge=Timers(self.hass,manager,devices)
+        # Before the intent component has loaded there is nothing to ask, unless a device already has a timer list.
+        if manager is None and not any(bridge.list_for(d) for d in bridge.device_ids):return None
+        return bridge
 
     def timers(self,p):
-        manager=self.hass.data.get(TIMER_DATA)
+        manager=self.timer_manager()
         if manager is None:return []
         owners={i['device_id']:i['runtime'] for i in identities(p)}
         return [{'id':t.id,'name':t.name or 'Timer','seconds_left':t.seconds_left,
@@ -184,7 +191,7 @@ class Experience:
         return sorted(entries.values(),key=lambda t:t['finished_at'])
 
     def active_identity(self,p):
-        return native.active_identity(self.hass,p,self.overrides,self.hass.data.get(TIMER_DATA))
+        return native.active_identity(self.hass,p,self.overrides,self.timer_manager())
 
     def timer_identity(self,p,origin=None):
         """Where a new timer lives: a pinned runtime, else the asking satellite, else the active identity."""
@@ -527,7 +534,7 @@ class Experience:
             if args.get('view') not in VIEWS:raise ValueError('Unknown view')
             return await self.publish(p,args['view'])
         if action=='timer':
-            manager=self.hass.data.get(TIMER_DATA)
+            manager=self.timer_manager()
             if not manager:raise ValueError('Timer manager unavailable')
             op=args.get('operation','start')
             if op not in ('status','start','pause','resume','cancel','dismiss','add'):raise ValueError('Unsupported timer operation')
@@ -545,7 +552,7 @@ class Experience:
                 name=('Timer' if name in ('','none','null') else name)[:80]
                 target=self.timer_identity(p,origin)
                 if target['runtime']=='native':
-                    native.start_timer(self.hass,manager,target['device_id'],hours,minutes,secs,name)
+                    await settle(native.start_timer(self.hass,manager,target['device_id'],hours,minutes,secs,name))
                 else:
                     await self.hass.services.async_call('voice_satellite','start_timer',{'entity_id':target['satellite'],'name':name,'hours':hours,'minutes':minutes,'seconds':secs},blocking=True,context=context)
                 if not any(key not in before and timer.device_id==target['device_id'] for key,timer in manager.timers.items()):
@@ -581,13 +588,13 @@ class Experience:
                     if len(matches)>1:raise ValueError('Several timers match: '+describe_timers(matches)+'. '+SAY_AGAIN)
                     timer=matches[0]
                 if timer is None or timer.device_id not in device_ids(p):raise ValueError('This timer does not belong to this Echo')
-                if op=='cancel':manager.cancel_timer(timer.id)
-                elif op=='pause':manager.pause_timer(timer.id)
-                elif op=='resume':manager.unpause_timer(timer.id)
+                if op=='cancel':await settle(manager.cancel_timer(timer.id))
+                elif op=='pause':await settle(manager.pause_timer(timer.id))
+                elif op=='resume':await settle(manager.unpause_timer(timer.id))
                 elif op=='add':
                     # The amount asked for; a bare "add time" is a minute.
                     added=int(args.get('seconds') or 60)
-                    manager.add_time(timer.id,added)
+                    await settle(manager.add_time(timer.id,added))
                     extra={'added_seconds':added,'note':'Say how much was added, in the words of this amount.'}
                 else:raise ValueError('Unsupported timer operation')
             await self.publish(p,'timers')

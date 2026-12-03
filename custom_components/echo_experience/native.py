@@ -10,6 +10,7 @@ import logging
 import time
 
 from .core import identities, identity, check_identities
+from .timer_bridge import manager_device, settle
 
 _LOGGER = logging.getLogger(__name__)
 TIMER_EVENT = 'esphome.kiosk_satellite_timer'
@@ -113,13 +114,8 @@ def satellite_up(hass, ident):
 
 
 def timer_device(manager, device_id):
-    check = getattr(manager, 'is_timer_device', None)
-    if callable(check):
-        try:
-            return bool(check(device_id))
-        except Exception:  # noqa: BLE001
-            return False
-    return device_id in (getattr(manager, 'handlers', None) or {})
+    """Whether timers can be started on a device: it holds a timer handler, or its timer list is connected."""
+    return manager_device(manager, device_id)
 
 
 def mode(p, overrides):
@@ -156,17 +152,19 @@ def _start_supported(manager):
     return all(k in params for k in ('device_id', 'hours', 'minutes', 'seconds', 'language', 'name'))
 
 
-def start_timer(hass, manager, device_id, hours, minutes, seconds, name):
-    """Start a native Assist timer on the Kiosk's ESPHome device through core's timer manager."""
-    if not _start_supported(manager):
+async def start_timer(hass, manager, device_id, hours, minutes, seconds, name):
+    """Start a native Assist timer on the Kiosk's ESPHome device: in its timer list (Home Assistant 2026.12 on)
+    or through core's timer manager (before)."""
+    listed = callable(getattr(manager, 'list_for', None)) and manager.list_for(device_id) is not None
+    if not listed and not _start_supported(getattr(manager, 'manager', manager)):
         warn_once('start_timer', 'Echo Experience: this Home Assistant timer manager cannot start native timers')
         raise ValueError('Native timers are not supported by this Home Assistant version')
     if not timer_device(manager, device_id):
         raise ValueError("The Echo's native voice satellite is not connected; Home Assistant cannot start a timer on it")
     language = getattr(getattr(hass, 'config', None), 'language', None) or 'en'
     try:
-        return manager.start_timer(device_id=device_id, hours=hours, minutes=minutes, seconds=seconds,
-                                   language=language, name=name)
+        return await settle(manager.start_timer(device_id=device_id, hours=hours, minutes=minutes, seconds=seconds,
+                                                language=language, name=name))
     except Exception as err:  # noqa: BLE001 - TimersNotSupportedError and friends become a tool error
         raise ValueError(f'Home Assistant could not start the timer: {err}') from err
 
@@ -176,9 +174,15 @@ def forget_timer(manager, device_id, timer_id, name=None, total_seconds=0):
 
     A Kiosk keeps its own copy of each timer and only drops it on Home Assistant's cancelled or finished event. A
     timer lost in a Home Assistant restart therefore stays on its screen, counting down to an alarm that never
-    comes. The device's registered timer handler is given a cancelled event for that id, as Home Assistant would
-    have sent. Returns whether a handler took it.
+    comes. The device is given a cancelled event for that id, as Home Assistant would have sent: through its timer
+    list's connection, or through its registered timer handler. Returns whether the device was told.
     """
+    forget = getattr(manager, 'forget', None)
+    if callable(forget):
+        told = forget(device_id, timer_id, name, total_seconds)
+        if told is not None:
+            return told
+        manager = getattr(manager, 'manager', manager)
     handler = (getattr(manager, 'handlers', None) or {}).get(device_id)
     if handler is None or not timer_id:
         return False
