@@ -226,6 +226,31 @@ class StopOrderTest(unittest.IsolatedAsyncioTestCase):
         self.watch.changed(NS(data={'new_state':NS(entity_id=entity,state=state)}))
         await asyncio.gather(*self.tasks)
 
+    # ---- a stop just before the alarm
+    def running(self,seconds_left,active=True,name='Timer'):
+        self.cancelled=[]
+        self.runtime.timers=lambda p:[{'id':'t1','name':name,'seconds_left':seconds_left,'is_active':active}]
+        self.runtime.timer_manager=lambda:NS(cancel_timer=lambda timer_id:self.cancelled.append(timer_id))
+    async def test_a_stop_in_a_timers_last_seconds_cancels_it_before_it_rings(self):
+        # 2026-12-04: "Alexa, stop" 31 ms before the alarm began did nothing, and then it rang.
+        self.players['media_player.kitchen']='idle'
+        for left in (0,1,10,stop_route.NEAR_END):
+            with self.subTest(left=left):
+                self.running(left)
+                with self.assertLogs(stop_route._LOGGER,'INFO'):self.assertEqual(await self.stop(),REPLY_TIMER)
+                self.assertEqual(self.cancelled,['t1'])
+    async def test_a_stop_leaves_a_timer_with_time_to_run_and_a_paused_one(self):
+        self.players['media_player.kitchen']='idle'
+        for left,active in ((stop_route.NEAR_END+1,True),(300,True),(5,False)):
+            with self.subTest(left=left,active=active):
+                self.running(left,active)
+                self.assertEqual(await self.stop(),'')
+                self.assertEqual(self.cancelled,[])
+    async def test_with_music_playing_a_stop_is_for_the_music_even_in_a_timers_last_seconds(self):
+        self.running(3)
+        self.assertEqual(await self.stop(),REPLY_STOPPED)
+        self.assertEqual(self.cancelled,[],'the timer runs on and rings; the next stop silences it')
+
     # ---- the music a stop was not for
     async def test_music_paused_from_outside_after_an_alarm_stop_is_resumed(self):
         self.runtime.dismiss_for_device.return_value={'status':'dismissed','timers':['Pasta']}

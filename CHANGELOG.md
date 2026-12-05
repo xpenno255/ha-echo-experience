@@ -1,5 +1,14 @@
 # Changes
 
+## 0.12.15 - No timer without a spoken length; a stop just before the alarm
+
+Both from one evening (2026-12-04) on which a timer took three requests and three stops.
+
+- "Alexa, set a five minute timer" was heard as "set a party timer", and the model started a one-hour timer for it. A spoken request to start a timer now has to say how long, in any wording ("five-minute", "half an hour", "90 seconds"). Without a length nothing is started and the Echo says to say how long. Timers started from the card are unaffected.
+- "Alexa, stop" said 31 milliseconds before the alarm began did nothing, and the alarm then rang. A plain stop with nothing sounding and no music playing, said in the last 15 seconds of a running timer, now cancels that timer and answers "Timer stopped." With music playing a stop is still for the music.
+- The frontend check that failed the 0.12.14 release once (music progress read from the wall clock) allows for a slow runner.
+- No migration. Restart Core after updating.
+
 ## 0.12.14 - Timers work again on Home Assistant 2026.12
 
 - Home Assistant 2026.12 keeps the timers of an ESPHome voice satellite in a new timer list entity. The Kiosk no longer registers with the old timer manager, so from the update on every timer request on a Kiosk Echo was answered "The action failed" and nothing was started. Timers on a Kiosk are now started, listed, paused, resumed, cancelled and given more time in its timer list. Timers of the browser runtime, and every timer on Home Assistant 2026.11 and earlier, go through the timer manager as before.

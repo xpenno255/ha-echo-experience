@@ -35,7 +35,8 @@ eq(fg.size,1,'foreground markup is identical for every style');
 const songHtml=musicCard({},'wash').music();
 ok(/class="cover"><img data-art="\/api\/media_player_proxy/.test(songHtml),'cover stays on the left in every style');ok(songHtml.includes('Song &lt;b&gt;x&lt;/b&gt;'),'metadata is escaped');
 ok(songHtml.includes('data-progress')&&!songHtml.includes('Live radio'),'songs show progress');
-ok(/aria-valuenow="(5[89]|60)"/.test(songHtml),'progress advances from HA timestamps');
+// Ten seconds after position 50, plus however long this file has taken to get here (a slow CI runner: 61).
+ok(/aria-valuenow="(5[89]|6[0-3])"/.test(songHtml),'progress advances from HA timestamps');
 const c0=musicCard({},'wash');eq(c0.position({dur:'200',pos:'190',at:String(Date.now()-60000),playing:'1'}),200,'position never passes the end');eq(c0.position({dur:'200',pos:'50',at:String(Date.now()-60000),playing:'0'}),50,'paused position holds');
 // Sonos radio: media_channel present even though content type says music (study_sonos); dining_sonos has no channel.
 const radio=musicCard({media_channel:'Absolute Radio',media_title:'Absolute Radio',media_artist:undefined,media_album_name:undefined,media_duration:undefined,media_content_id:'aac://http://stream',supported_features:4|4096|16384},'bleed').music();

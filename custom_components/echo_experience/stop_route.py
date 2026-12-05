@@ -1,6 +1,7 @@
 """Fast voice stop route: silence a ringing alarm on the Echo first, else end the answer it is speaking, else
-stop its music. A running timer is never touched here: only "stop timer" or "stop <name> timer" cancels one, and
-those go to the conversation agent.
+stop its music. A running timer is not touched here, with one exception: only "stop timer" or "stop <name> timer"
+cancels one, and those go to the conversation agent. The exception is a timer in its last seconds when nothing is
+sounding or playing: that stop was for the alarm about to start, so the timer is cancelled before it rings.
 
 Replaces the generated automation 1757961047860. HA runs every matched sentence trigger and speaks the first
 non-None reply, so exactly one handler may own these phrases. Handover is deliberate, not automatic: the route
@@ -17,6 +18,7 @@ from homeassistant.helpers import issue_registry as ir, entity_registry as er, d
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 from .core import device_ids, identity, input_satellites
 from . import native
+from .timer_bridge import settle
 
 DOMAIN='echo_experience'
 LEGACY_AUTOMATION_ID='1757961047860'
@@ -33,6 +35,9 @@ SPEECH_GRACE=2.0
 PLAYING=('playing','buffering')
 # After a stop that was for the alarm or the Echo's voice, a pause of the music within this time is undone.
 MUSIC_GUARD=8.0
+# A plain stop with nothing sounding or playing, said this close to a timer's end, is taken for that timer. On
+# 2026-12-04 a stop arrived 31 ms before the alarm began (and one 10 s before): nothing happened and it then rang.
+NEAR_END=15
 REPLY_TIMER='Timer stopped.'
 REPLY_UNCONFIRMED="I couldn't confirm the timer alarm stopped. Tap the alert or say stop again."
 REPLY_STOPPED='Stopped.'
@@ -183,8 +188,24 @@ class StopRoute:
         target=self.runtime.playback_target(p)
         # A plain stop with nothing playing has nothing to do, so nothing is said either ("Stopped." after a stop
         # that arrived just too late for the Echo's answer sounded like a reply to nothing).
-        if not music and getattr(self.hass.states.get(target),'state',None) not in PLAYING:return ''
+        if not music and getattr(self.hass.states.get(target),'state',None) not in PLAYING:
+            return REPLY_TIMER if await self.cancel_ending_timer(p) else ''
         return await self.stop_players([target],user_input.context,p)
+
+    async def cancel_ending_timer(self,p):
+        """Cancel this Echo's running timer that is about to finish; True when one was."""
+        ending=[t for t in self.runtime.timers(p) if t.get('is_active') and 0<=(t.get('seconds_left') or 0)<=NEAR_END]
+        manager=self.runtime.timer_manager()
+        if not ending or manager is None:return False
+        timer=min(ending,key=lambda t:t['seconds_left'])
+        try:
+            await settle(manager.cancel_timer(timer['id']))
+        except Exception as err:  # noqa: BLE001 - it rings as it would have; the next stop silences it
+            _LOGGER.warning('Echo Experience: could not cancel the %s timer about to finish on %s: %s',timer['name'],p['id'],err)
+            return False
+        _LOGGER.info('Echo Experience: stop with %s s left on the %s timer of %s; cancelled before it rang',timer['seconds_left'],timer['name'],p['id'])
+        if self.runtime.timer_journal:self.runtime.timer_journal.schedule()
+        return True
 
     async def stop_speech(self,p):
         """True when this stop was for the Echo's own voice: an answer being worked out or spoken is ended."""

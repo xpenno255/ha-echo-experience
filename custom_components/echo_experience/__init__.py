@@ -1,6 +1,7 @@
 """Device-scoped dashboard data, actions and Assist tools."""
 import asyncio
 import json
+import re
 import logging
 import secrets
 import time
@@ -544,6 +545,10 @@ class Experience:
             if op=='start':
                 seconds=int(args.get('seconds',0))
                 if not 1<=seconds<=86400:raise ValueError('Choose 1 second to 24 hours')
+                # The model supplies a length even when none was said ("set a party timer", a mishearing of
+                # "five minute", became an hour). A spoken request has to name one; the card sends no words.
+                said=user_said()
+                if said and not states_a_length(said):raise ValueError(NO_LENGTH)
                 before=set(manager.timers)
                 hours,remainder=divmod(seconds,3600)
                 minutes,secs=divmod(remainder,60)
@@ -631,6 +636,14 @@ def timer_mismatch(wanted,own):
         return (f'No timer named {wanted}. The only timer on this Echo is {describe_timers(own)}. The name was probably misheard: '
                 'if the request fits this timer, call echo_timer again with the same operation and no name; otherwise say there is no timer of that name and name this one. Do not ask a question.')
     return f'No timer named {wanted}. Timers on this Echo: {describe_timers(own)}. '+SAY_AGAIN
+
+LENGTH_WORDS=re.compile(r'\b(seconds?|secs?|minutes?|mins?|hours?|hrs?)\b')
+NO_LENGTH=('No length was heard for this timer, so none was started. Do not start one and do not ask a question. '
+           'Tell the user to say how long, for example: set a five minute timer.')
+
+def states_a_length(text):
+    """Whether a request says how long: any unit of time ("five-minute", "half an hour", "90 seconds")."""
+    return bool(LENGTH_WORDS.search(re.sub(r'[^a-z0-9]+',' ',(text or '').casefold())))
 
 def user_said():
     """The user's latest words in the conversation this tool call belongs to, or '' outside one.

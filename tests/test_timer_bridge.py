@@ -131,6 +131,19 @@ class ListTimerTest(ListBase):
         result = await self.timer('start', seconds=60)
         self.assertEqual(len(result['timers']), 1)
 
+    async def test_a_spoken_timer_needs_a_spoken_length(self):
+        # 2026-12-04: "set a five minute timer" was heard as "set a party timer" and the model made it an hour.
+        import custom_components.echo_experience as ee
+        for said in ('set a party timer', 'set a timer', 'set a pasta timer please'):
+            with self.subTest(said=said), patch.object(ee, 'user_said', lambda: said):
+                with self.assertRaisesRegex(ValueError, 'No length was heard.*do not ask a question'):
+                    await self.timer('start', name='party', seconds=3600)
+        self.assertEqual(self.lists['esp-kitchen'].timers, [])
+        for said in ('set a five-minute timer', 'Set a timer for 90 seconds.', 'pasta timer for half an hour', 'timer 10 mins', ''):
+            with self.subTest(said=said), patch.object(ee, 'user_said', lambda: said):
+                await self.timer('start', seconds=60)
+        self.assertEqual(len(self.lists['esp-kitchen'].timers), 5, 'a length in any wording is enough, and the card sends no words')
+
     def test_fields_of_a_list_timer(self):
         item = Item('x', None, 125)
         item.left = timedelta(seconds=64.2)
