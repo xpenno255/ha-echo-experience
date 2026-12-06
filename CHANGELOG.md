@@ -1,5 +1,11 @@
 # Changes
 
+## 0.13.1 - A speaker that reports its ducked volume late is no longer left quiet
+
+- Music that started just before the Echo finished answering could leave a speaker at its ducked level. On 2026-12-06 "play ..." started the group 1.8 seconds before the answer ended: two speakers showed the lowered volume at once and came back, the Play:5 pair showed it 3.9 seconds later. By then the restore had run, read the pair's old level as someone else having changed the volume, and let it go at 4 percent.
+- A speaker whose state still shows the level from before the duck is now sent that level again when the voice turn ends, and watched for six seconds in case the ducked level still turns up. A volume changed by hand in that time is kept, as before.
+- No migration. Restart Core after updating.
+
 ## 0.13.0 - Turn it up, turn it down
 
 - "Turn it up", "turn the volume down", "louder", "a bit quieter": one step on the room's speakers. Until now the model had only an exact level to set, so it guessed one ("louder" and "volume up" asked for 100 percent, "too loud" for 20) or said it did not know which speaker was meant.

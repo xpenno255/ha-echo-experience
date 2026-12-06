@@ -14,6 +14,9 @@ from .core import satellites, input_satellites, volume_level
 
 _LOGGER = logging.getLogger(__name__)
 ACTIVE_STATES = {'listening', 'processing', 'responding', 'thinking', 'speaking'}
+EPSILON = 0.0001
+# How long a speaker restored without having reported its duck is watched for that report.
+SETTLE_SECONDS = 6
 
 
 class DuckingManager:
@@ -41,6 +44,7 @@ class DuckingManager:
                 self.sources.setdefault(satellite, []).append(cfg)
         self.players = {e for configs in self.sources.values() for c in configs for e in c['players']}
         self.leases = {}
+        self.settling = {}
         self.started = {}
         self.last_active = {}
         self.lock = asyncio.Lock()
@@ -98,8 +102,15 @@ class DuckingManager:
         current = self._volume(player)
         if current is None:
             return  # Keep the recovery journal until this player returns.
+        at_ducked = abs(current - lease['ducked']) < EPSILON
+        if at_ducked:
+            lease['seen'] = True
+        # The speaker took the duck but has not reported it: its state still shows the level from before. A Sonos
+        # pair starting a stream reported 3.9 s late on 2026-12-06, after the answer had ended, and was left at
+        # the ducked level because this read as someone else having changed the volume.
+        unreported = not lease.get('seen') and abs(current - lease['original']) < EPSILON
         # A level stepped down onto the ducked one is already where it belongs.
-        if abs(current - lease['ducked']) < 0.0001 and abs(lease['original'] - lease['ducked']) >= 0.0001:
+        if abs(lease['original'] - lease['ducked']) >= EPSILON and (at_ducked or (unreported and player not in self.settling)):
             lease['restoring'] = True
             await self._save()
             try:
@@ -107,10 +118,16 @@ class DuckingManager:
             except Exception:
                 _LOGGER.warning('Could not restore volume on %s; will retry', player, exc_info=True)
                 return
+            if not at_ducked:
+                # Sent blind. Keep the speaker for a while in case the ducked level still turns up in its state.
+                self.settling[player] = self.clock() + SETTLE_SECONDS
             observed = self._volume(player)
-            if observed is None or abs(observed - lease['ducked']) < 0.0001:
+            if observed is None or abs(observed - lease['ducked']) < EPSILON:
                 return  # Wait for the actual state acknowledgement before releasing.
-        # A different level means another controller/user changed the volume.
+        if self.clock() < self.settling.get(player, -math.inf) and abs(current - lease['original']) < EPSILON:
+            return
+        # Back at its level, or at a different one: another controller or the user changed the volume.
+        self.settling.pop(player, None)
         del self.leases[player]
         await self._save()
 
@@ -154,6 +171,10 @@ class DuckingManager:
                     if within_limit and (active or cooling):
                         for player in cfg['players']:
                             desired[player] = min(desired.get(player, 1), cfg['volume_factor'])
+            for player, lease in self.leases.items():
+                level = self._volume(player)
+                if level is not None and abs(level - lease['ducked']) < EPSILON:
+                    lease['seen'] = True
             for player in list(self.leases):
                 if player not in desired or self.leases[player].get('restoring'):
                     await self._restore(player)

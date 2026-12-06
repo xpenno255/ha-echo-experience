@@ -37,6 +37,11 @@ If the user or another controller changes a speaker's volume away from our ducke
 level, that new value is preserved. A change to exactly the ducked value cannot be
 distinguished from no change. Sonos rounds to whole percentage points.
 
+A speaker can take the lowered volume and report it seconds later (a Sonos pair that is
+just starting a stream). If the voice turn ends before that report, the speaker's state
+still shows its old level: it is then sent that level again and watched for six seconds,
+so a late report of the ducked level is corrected too (0.13.1).
+
 A louder or quieter request ("turn it up") made while a speaker is ducked moves the
 recorded original level by the profile's `volume_step` instead of the ducked one, so
 the speaker returns one step from where it was. See the README, "Louder and quieter".
