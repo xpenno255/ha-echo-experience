@@ -92,6 +92,40 @@ class HandoffTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.shown(), ["What's the weather forecast?"], 'the Echo is asked once, with what the reSpeaker heard')
         self.assertEqual(result.response.speech['plain']['speech'], '')
 
+    async def test_a_handed_off_turn_it_up_moves_the_volume_once(self):
+        """Both satellites relay "turn it up"; the relay's own volume step must not run for each of them."""
+        for first in ('dev-respeaker', 'dev-dot'):
+            with self.subTest(first=first):
+                self.build()
+                self.runtime.step_volume = AsyncMock(return_value={'status': 'completed', 'direction': 'up', 'playing': True})
+                await self.wake()
+                self.respeaker_run()
+                if first == 'dev-dot':
+                    # The Dot's request is in first and waits; the reSpeaker's arrives while it does.
+                    pending = []
+
+                    def arrive():
+                        if self.now >= 101.0 and not pending:
+                            pending.append(asyncio.ensure_future(self.relay.process(self.turn('Turn the volume up.', 'dev-respeaker'))))
+                    self.on_sleep = arrive
+                    await self.relay.process(self.turn('Alexa, turn the volume up.', 'dev-dot'))
+                    await asyncio.gather(*pending)
+                    self.assertEqual(len(pending), 1)
+                    self.assertLess(self.now, 102.5, 'the Dot waited only until the reSpeaker delivered')
+                else:
+                    await self.relay.process(self.turn('Turn the volume up.', 'dev-respeaker'))
+                    await self.relay.process(self.turn('Alexa, turn the volume up.', 'dev-dot'))
+                self.runtime.step_volume.assert_awaited_once()
+                self.assertEqual(self.shown(), [], 'nothing goes to the model')
+
+    async def test_turn_it_up_falls_back_to_the_dot_when_the_respeaker_never_starts(self):
+        self.build()
+        self.runtime.step_volume = AsyncMock(return_value={'status': 'completed', 'direction': 'down', 'playing': True})
+        await self.wake()
+        with self.assertLogs(handoff_module._LOGGER, 'WARNING'):
+            await self.relay.process(self.turn('Alexa, turn the music down.', 'dev-dot'))
+        self.runtime.step_volume.assert_awaited_once_with(self.kitchen, -1, context=unittest.mock.ANY)
+
     async def test_the_dots_request_waits_for_a_respeaker_run_that_is_still_going(self):
         self.build()
         await self.wake()

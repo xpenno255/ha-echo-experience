@@ -10,7 +10,7 @@ from homeassistant.core import callback
 from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
 from homeassistant.helpers.storage import Store
 
-from .core import satellites, input_satellites
+from .core import satellites, input_satellites, volume_level
 
 _LOGGER = logging.getLogger(__name__)
 ACTIVE_STATES = {'listening', 'processing', 'responding', 'thinking', 'speaking'}
@@ -85,13 +85,7 @@ class DuckingManager:
         await self.store.async_save({'volumes': self.leases})
 
     def _volume(self, player):
-        state = self.hass.states.get(player)
-        if state is None or state.state in {'unknown', 'unavailable'}:
-            return None
-        value = state.attributes.get('volume_level')
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 <= value <= 1:
-            return None
-        return float(value)
+        return volume_level(self.hass.states.get(player))
 
     async def _set_volume(self, player, volume):
         async with asyncio.timeout(10):
@@ -104,7 +98,8 @@ class DuckingManager:
         current = self._volume(player)
         if current is None:
             return  # Keep the recovery journal until this player returns.
-        if abs(current - lease['ducked']) < 0.0001:
+        # A level stepped down onto the ducked one is already where it belongs.
+        if abs(current - lease['ducked']) < 0.0001 and abs(lease['original'] - lease['ducked']) >= 0.0001:
             lease['restoring'] = True
             await self._save()
             try:
@@ -118,6 +113,23 @@ class DuckingManager:
         # A different level means another controller/user changed the volume.
         del self.leases[player]
         await self._save()
+
+    async def step(self, player, delta):
+        """Move the level a ducked speaker goes back to, for "turn it up" said while the music is held down.
+
+        The speaker stays ducked for the rest of the turn and returns at the new level. Returns that level, or
+        None when the speaker is not ducked: its volume is then the caller's to set.
+        """
+        async with self.lock:
+            lease = self.leases.get(player)
+            if lease is None or self.closed:
+                return None
+            lease['original'] = min(1.0, max(0.0, round(lease['original'] + delta, 2)))
+            await self._save()
+            if lease.get('restoring'):
+                # Already on its way back to the old level: send the new one after it.
+                await self._set_volume(player, lease['original'])
+            return lease['original']
 
     async def async_reconcile(self):
         async with self.lock:

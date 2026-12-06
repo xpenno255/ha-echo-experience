@@ -101,6 +101,42 @@ class DuckingTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.states['media_player.left'].attributes['volume_level'], .3)
         self.assertNotIn(('media_player.left', .74), self.calls)
 
+    async def test_a_step_while_ducked_moves_the_level_the_speaker_returns_to(self):
+        await self.active()
+        self.assertEqual(await self.manager.step('media_player.left', .05), .79)
+        self.assertEqual(await self.manager.step('media_player.right', -.05), .04)
+        self.assertEqual(self.persisted['volumes']['media_player.left']['original'], .79, 'journalled, so a restart restores the new level')
+        self.assertEqual(len(self.calls), 2, 'no volume change until the voice turn ends')
+        await self.idle()
+        self.assertEqual(self.calls[2:], [('media_player.left', .79), ('media_player.right', .04)])
+        self.assertEqual(self.manager.leases, {})
+
+    async def test_a_step_stays_on_the_scale_and_ignores_a_speaker_that_is_not_ducked(self):
+        self.set('media_player.left', 'playing', .98)
+        await self.active()
+        self.assertEqual(await self.manager.step('media_player.left', .05), 1.0)
+        self.assertEqual(await self.manager.step('media_player.right', -.2), 0.0)
+        self.assertIsNone(await self.manager.step('media_player.other_room', .05))
+        await self.idle()
+        self.assertEqual(self.calls[2:], [('media_player.left', 1.0), ('media_player.right', 0.0)])
+
+    async def test_a_step_down_onto_the_ducked_level_releases_the_speaker(self):
+        self.set('media_player.right', 'playing', .06)
+        await self.active()
+        self.assertEqual(self.states['media_player.right'].attributes['volume_level'], .01)
+        self.assertEqual(await self.manager.step('media_player.right', -.05), .01)
+        await self.idle()
+        self.assertNotIn('media_player.right', self.manager.leases)
+        self.assertEqual(self.states['media_player.right'].attributes['volume_level'], .01)
+
+    async def test_a_step_during_a_restore_still_takes_effect(self):
+        await self.active()
+        self.manager.leases['media_player.left']['restoring'] = True
+        self.assertEqual(await self.manager.step('media_player.left', .05), .79)
+        self.assertEqual(self.calls[-1], ('media_player.left', .79))
+        await self.idle()
+        self.assertEqual(self.states['media_player.left'].attributes['volume_level'], .79)
+
     async def test_music_started_during_request_is_ducked(self):
         self.set('media_player.left', 'idle', .74)
         await self.active()

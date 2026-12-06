@@ -20,9 +20,9 @@ from .music import resolve_music, library_station
 from .music_fallback import resolve_with_fallback
 from .music_backend import MusicBackend
 from .ducking import DuckingManager
-from .core import validate_profiles, route_profile, convert, VIEWS, normalize_timer_name, match_timers, timer_words, spoken_seconds, apply_profile_options, identity, identities, match_identity, satellites, device_ids, runtime_overrides, input_satellites
+from .core import validate_profiles, route_profile, convert, VIEWS, normalize_timer_name, match_timers, timer_words, spoken_seconds, apply_profile_options, identity, identities, match_identity, satellites, device_ids, runtime_overrides, input_satellites, volume_level
 from . import frontend, dashboard, native
-from .stop_route import StopRoute
+from .stop_route import StopRoute, PLAYING
 from .screen_hold import ScreenHold
 from .timer_journal import TimerJournal
 from .timer_bridge import Timers, settle
@@ -140,6 +140,7 @@ class Experience:
         # Profile id -> when a wake word on an input satellite ended the answer this Echo was speaking.
         self.hushed={}
         self.overrides={}
+        self.ducking=None
         self.turns=None
         self.native_waiters=[]
 
@@ -430,9 +431,55 @@ class Experience:
                 return members[0] if members and state(members[0])==wanted else e
         return selected
 
+    def volume_players(self,p,speaker=None):
+        """The speakers a louder or quieter request moves. Each of the room's own speakers that is playing, else all
+        of them: every one moves by the same step, so the balance between them is kept, and ducking holds its
+        levels per speaker. A named speaker, or a room without native players, is that one player."""
+        selected=self.speaker(p,{'speaker':speaker} if speaker else {})
+        def state(e):return getattr(self.hass.states.get(e),'state',None)
+        if not speaker:
+            room=[e for e in p.get('native_players',[]) if volume_level(self.hass.states.get(e)) is not None]
+            playing=[e for e in room if state(e) in PLAYING]
+            if playing:return playing
+            if room and selected==p['music_player']:return room
+        return [selected]
+
+    def music_playing(self,p):
+        return any(getattr(self.hass.states.get(e),'state',None) in PLAYING for e in [*self.volume_players(p),self.playback_target(p)])
+
+    async def step_volume(self,p,direction,speaker=None,context=None):
+        """One step louder (direction 1) or quieter (-1) on this room's speakers, by the profile's volume_step.
+
+        A speaker ducked for the voice turn making this request reads a tenth of its level, so the step goes on
+        the level it will return to; ducking then brings it back there. status is at_limit when every speaker
+        was already as loud or as quiet as it goes."""
+        delta=direction*p['volume_step']
+        players=[e for e in self.volume_players(p,speaker) if volume_level(self.hass.states.get(e)) is not None]
+        if not players:raise ValueError('That speaker is unavailable')
+        playing=self.music_playing(p)
+        changed=False
+        for player in players:
+            lease=self.ducking.leases.get(player) if self.ducking else None
+            before=lease['original'] if lease else None
+            level=await self.ducking.step(player,delta) if lease else None
+            if level is None:
+                # Not ducked, or the duck ended while this waited: the speaker's own level is the one to move.
+                before=volume_level(self.hass.states.get(player))
+                if before is None:continue
+                level=min(1.0,max(0.0,round(before+delta,2)))
+                if level!=before:await self.hass.services.async_call('media_player','volume_set',{'entity_id':player,'volume_level':level},blocking=True,context=context)
+            changed=changed or level!=before
+        return {'status':'completed' if changed else 'at_limit','direction':'up' if direction>0 else 'down','playing':playing}
+
     async def music(self,p,args,context=None):
         player=self.speaker(p,args)
         action=args.get('action','play')
+        if action in ('volume_up','volume_down'):
+            result=await self.step_volume(p,1 if action=='volume_up' else -1,args.get('speaker'),context)
+            await self.publish(p,'music',{'player':player})
+            limit='maximum' if action=='volume_up' else 'minimum'
+            result['note']=f"The volume went {result['direction']} one step. Confirm in two or three words." if result['status']=='completed' else f'The volume is already at its {limit}; nothing changed. Say so.'
+            return result
         # Transport controls follow what is actually playing unless a speaker was named.
         target=player if args.get('speaker') or action in ('play','search','select','volume') else self.playback_target(p)
         if not self.hass.states.get(target) or self.hass.states.is_state(target,'unavailable'):raise ValueError('That speaker is unavailable')
@@ -746,7 +793,7 @@ class ExperienceAPI(llm.API):
                 ActionTool(self.runtime,p,'echo_timer','Manage native voice timers on THIS Echo only. Start a named timer with a duration in seconds; status lists running timers with remaining seconds plus any ringing (finished) alarms. Pause, resume or cancel a timer using its name (omit only if exactly one exists). add puts more time on a running timer: seconds is the amount to add (60 when the user gives no amount) and name is only for a timer the user named, never the amount; never start a new timer for "add 30 seconds". A finished timer whose alarm is sounding is no longer running: "stop", "stop the timer", "dismiss" or "cancel" while it rings means dismiss. cancel silences a ringing alarm first and otherwise cancels the running timer; dismiss only silences alarms. Never create or guess timer.* entities.',{vol.Required('operation'):vol.In(['start','status','pause','resume','cancel','dismiss','add']),vol.Optional('name'):str,vol.Optional('seconds'):vol.All(vol.Coerce(int),vol.Range(min=1,max=86400))},aliases=TIMER_ARGUMENT_ALIASES,value_aliases={'operation':TIMER_OPERATION_ALIASES}),
                 ActionTool(self.runtime,p,'echo_weather','Get the local forecast and display it on THIS Echo. Use for weather and rain questions. Choose today, tomorrow, next_hours (12 hours), or week.',{vol.Optional('period',default='today'):vol.In(['today','tomorrow','next_hours','week'])}),
                 ActionTool(self.runtime,p,'echo_convert','Calculate a unit conversion exactly and display the result. Arguments: value (the number to convert), from_unit and to_unit. Use for temperatures, weights, volumes and length/distance (millimetres, centimetres, metres, kilometres, inches, feet, yards, miles). Both singular and plural unit names are accepted. Plain cups, pints and fluid ounces are taken as metric cup, UK pint and UK fl oz unless a standard is stated; the note in the result says which, so say it. Never assume ingredient density.',{vol.Required('value'):vol.Coerce(float),vol.Required('from_unit'):str,vol.Required('to_unit'):str},aliases={'amount':'value'}),
-                ActionTool(self.runtime,p,'echo_music','Play music/radio or control playback on this Echo. Default is its selected music speaker. Optional speaker must be one of: '+speakers+'. Always set media_type for play/search: track for a song, album for an album, artist only when query is the band/artist name. The artist field is a separate filter; naming a performer does not make a song an artist request. Put only the title in query and the performer in artist. For album requests use query for the album title and omit the album field; album is only a filter for a track. Only set version if the user explicitly requests one. Standard studio releases are preferred automatically; do not ask about remasters or editions before calling this tool. Search resolves a title without playing. Play resolves tracks/artists/albums before queuing. "Play songs by X", "play some X", "play music by X" and "shuffle X" are artist requests: media_type artist, query X. Every play sets shuffle: artists shuffle by default, songs/albums play in order; pass shuffle true or false only when the user says so (e.g. "shuffle the album Y" is play, album, shuffle true). For "shuffle this", "shuffle on" or "stop shuffling" use action shuffle with shuffle true/false; it applies to what is playing now. Report shuffle only from the returned shuffle field. Pause/resume/next/previous/stop/shuffle act on whatever is currently playing on this Echo speaker, including music started from the Sonos app. If status is needs_clarification or not_found, ask a short question using the result; nothing has played. Never guess a URI. volume is 0–100.',{vol.Required('action'):vol.In(['play','search','pause','resume','next','previous','stop','volume','shuffle']),vol.Optional('shuffle'):bool,vol.Optional('query'):str,vol.Optional('media_type'):vol.In(['track','artist','album','playlist','radio','podcast']),vol.Optional('artist'):str,vol.Optional('album'):str,vol.Optional('version'):str,vol.Optional('speaker'):str,vol.Optional('volume'):vol.All(vol.Coerce(float),vol.Range(min=0,max=100))}),
+                ActionTool(self.runtime,p,'echo_music','Play music/radio or control playback on this Echo. Default is its selected music speaker. Optional speaker must be one of: '+speakers+'. Always set media_type for play/search: track for a song, album for an album, artist only when query is the band/artist name. The artist field is a separate filter; naming a performer does not make a song an artist request. Put only the title in query and the performer in artist. For album requests use query for the album title and omit the album field; album is only a filter for a track. Only set version if the user explicitly requests one. Standard studio releases are preferred automatically; do not ask about remasters or editions before calling this tool. Search resolves a title without playing. Play resolves tracks/artists/albums before queuing. "Play songs by X", "play some X", "play music by X" and "shuffle X" are artist requests: media_type artist, query X. Every play sets shuffle: artists shuffle by default, songs/albums play in order; pass shuffle true or false only when the user says so (e.g. "shuffle the album Y" is play, album, shuffle true). For "shuffle this", "shuffle on" or "stop shuffling" use action shuffle with shuffle true/false; it applies to what is playing now. Report shuffle only from the returned shuffle field. Pause/resume/next/previous/stop/shuffle act on whatever is currently playing on this Echo speaker, including music started from the Sonos app. If status is needs_clarification or not_found, ask a short question using the result; nothing has played. Never guess a URI. For louder or quieter with no number said ("turn it up", "turn the music down", "louder", "a bit quieter") use action volume_up or volume_down with no volume: each call moves one step. Use action volume, 0–100, only when the user says a number.',{vol.Required('action'):vol.In(['play','search','pause','resume','next','previous','stop','volume','volume_up','volume_down','shuffle']),vol.Optional('shuffle'):bool,vol.Optional('query'):str,vol.Optional('media_type'):vol.In(['track','artist','album','playlist','radio','podcast']),vol.Optional('artist'):str,vol.Optional('album'):str,vol.Optional('version'):str,vol.Optional('speaker'):str,vol.Optional('volume'):vol.All(vol.Coerce(float),vol.Range(min=0,max=100))}),
                 ActionTool(self.runtime,p,'echo_show','Open a view on THIS Echo when asked to show the home screen, timers, music, weather, guides or home controls.',{vol.Required('view'):vol.In(VIEWS)})])
         return llm.APIInstance(api=self,api_prompt='Use Echo tools for this satellite\'s weather, music and conversions. Use echo_timer for timers and native Assist intents for home commands. A finished timer whose alarm is sounding is listed under ringing, not timers: for stop, dismiss, silence or cancel while it rings use echo_timer operation cancel or dismiss (naming it if given) and confirm only when the result status is dismissed. Use echo_guide for appliance instructions. Never substitute guessed manual instructions or forecast data.',llm_context=context,tools=tools)
 

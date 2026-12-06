@@ -24,6 +24,7 @@ def apply_profile_options(profiles, options):
     return profiles
 
 RUNTIMES = ('auto','dashboard','native')
+DEFAULT_VOLUME_STEP = 0.05
 
 def validate_profiles(config):
     profiles=config.get('devices', [])
@@ -39,6 +40,9 @@ def validate_profiles(config):
             if not isinstance(native,dict) or not isinstance(native.get('satellite'),str) or not native['satellite'].startswith('assist_satellite.') or not isinstance(native.get('device_id'),str) or not native['device_id']:raise ValueError('Invalid native identity')
             if native.get('node') is not None and not (isinstance(native['node'],str) and re.fullmatch(r'[a-z0-9_]+',native['node'])):raise ValueError('Invalid native node')
         if not isinstance(p.setdefault('hold_while_music',True),bool):raise ValueError('Invalid hold_while_music')
+        # How far one "turn it up" or "turn it down" moves this room's speakers, as a share of full volume.
+        step=p.setdefault('volume_step',DEFAULT_VOLUME_STEP)
+        if isinstance(step,bool) or not isinstance(step,(float,int)) or not math.isfinite(step) or not 0.01<=step<=0.5:raise ValueError('Invalid volume_step')
         p.setdefault('runtime','auto')
         if p['runtime'] not in RUNTIMES:raise ValueError('Invalid runtime')
         for k,domain in [('satellite','assist_satellite.'),('music_player','media_player.'),('weather','weather.')]:
@@ -88,6 +92,13 @@ def validate_profiles(config):
     owned=[s for p in profiles for s in [*[i['satellite'] for i in identities(p)],*p['input_satellites']]]
     if len(set(owned))!=len(owned):raise ValueError('Duplicate input satellite')
     return config
+
+def volume_level(state):
+    """A media player's volume between 0 and 1, or None when it is missing, unavailable or reports none."""
+    if state is None or state.state in ('unknown','unavailable'):return None
+    value=(getattr(state,'attributes',None) or {}).get('volume_level')
+    if isinstance(value,bool) or not isinstance(value,(int,float)) or not math.isfinite(value) or not 0<=value<=1:return None
+    return float(value)
 
 def identities(p):
     """Every voice identity of one physical Echo: the browser (Voice Satellite) one, then the native ESPHome one."""

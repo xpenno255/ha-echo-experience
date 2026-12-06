@@ -523,6 +523,96 @@ class NativePlaybackTest(unittest.IsolatedAsyncioTestCase):
 
 if __name__=='__main__':unittest.main()
 
+class VolumeStepTest(unittest.IsolatedAsyncioTestCase):
+ """"Turn it up" and "turn it down": one configured step on each of the room's speakers, right through a duck."""
+ async def asyncSetUp(self):
+  p=profiles();p[0]['ducking']={'players':['media_player.left','media_player.right']};p[0]['speakers']=[{'entity_id':'media_player.kitchen','name':'Kitchen'},{'entity_id':'media_player.garden','name':'Garden'}]
+  self.profiles=validate_profiles({'devices':p})['devices']
+  self.kitchen,self.bedroom=self.profiles
+  self.states={}
+  for entity,state,volume in [('media_player.kitchen','playing',.55),('media_player.left','playing',.6),('media_player.right','playing',.48),('media_player.garden','idle',.2),('media_player.bedroom','idle',.3),('assist_satellite.kitchen','idle',None)]:self.set(entity,state,volume)
+  async def call(domain,service,data,**kwargs):
+   if service=='volume_set':self.states[data['entity_id']].attributes['volume_level']=data['volume_level']
+  self.hass=NS(data={},states=NS(get=lambda e:self.states.get(e),is_state=lambda e,v:getattr(self.states.get(e),'state',None)==v),bus=NS(async_fire=Mock()),services=NS(async_call=AsyncMock(side_effect=call)))
+  self.runtime=Experience(self.hass,{'devices':self.profiles})
+ def set(self,entity,state,volume=None):self.states[entity]=NS(state=state,attributes={} if volume is None else {'volume_level':volume})
+ def volumes(self):return [(c.args[2]['entity_id'],c.args[2]['volume_level']) for c in self.hass.services.async_call.call_args_list if c.args[1]=='volume_set']
+ def test_the_step_is_set_per_room_and_defaults_to_five_points(self):
+  self.assertEqual(self.kitchen['volume_step'],.05)
+  p=profiles();p[1]['volume_step']=.1
+  self.assertEqual([x['volume_step'] for x in validate_profiles({'devices':p})['devices']],[.05,.1])
+  for bad in (0,.6,-.05,'0.05',True,None,float('nan')):
+   with self.subTest(bad=bad):
+    p=profiles();p[0]['volume_step']=bad
+    with self.assertRaises(ValueError):validate_profiles({'devices':p})
+ async def test_each_playing_speaker_moves_one_step_and_keeps_its_own_level(self):
+  result=await self.runtime.music(self.kitchen,{'action':'volume_up'})
+  self.assertEqual(self.volumes(),[('media_player.left',.65),('media_player.right',.53)])
+  self.assertEqual((result['status'],result['direction']),('completed','up'))
+  self.hass.services.async_call.reset_mock()
+  await self.runtime.music(self.kitchen,{'action':'volume_down'});await self.runtime.music(self.kitchen,{'action':'volume_down'})
+  self.assertEqual(self.volumes()[-2:],[('media_player.left',.55),('media_player.right',.43)])
+ async def test_a_speaker_that_is_not_playing_is_left_alone_while_another_plays(self):
+  self.states['media_player.right'].state='idle'
+  await self.runtime.music(self.kitchen,{'action':'volume_up'})
+  self.assertEqual(self.volumes(),[('media_player.left',.65)])
+ async def test_with_nothing_playing_every_speaker_of_the_room_moves(self):
+  for e in ('media_player.kitchen','media_player.left','media_player.right'):self.states[e].state='idle'
+  self.states['media_player.right'].state='unavailable'
+  result=await self.runtime.step_volume(self.kitchen,-1)
+  self.assertEqual(self.volumes(),[('media_player.left',.55)],'an absent speaker is skipped')
+  self.assertEqual((result['status'],result['playing']),('completed',False))
+ async def test_the_room_step_is_used(self):
+  self.kitchen['volume_step']=.1
+  await self.runtime.music(self.kitchen,{'action':'volume_up'})
+  self.assertEqual(self.volumes(),[('media_player.left',.7),('media_player.right',.58)])
+ async def test_a_room_without_native_players_and_a_named_speaker_move_that_player(self):
+  await self.runtime.music(self.bedroom,{'action':'volume_up'})
+  await self.runtime.music(self.kitchen,{'action':'volume_down','speaker':'Garden'})
+  self.assertEqual(self.volumes(),[('media_player.bedroom',.35),('media_player.garden',.15)])
+ async def test_the_ends_of_the_scale(self):
+  self.states['media_player.left'].attributes['volume_level']=.98;self.states['media_player.right'].attributes['volume_level']=1.0
+  result=await self.runtime.music(self.kitchen,{'action':'volume_up'})
+  self.assertEqual(self.volumes(),[('media_player.left',1.0)])
+  self.assertEqual(result['status'],'completed')
+  self.hass.services.async_call.reset_mock()
+  result=await self.runtime.music(self.kitchen,{'action':'volume_up'})
+  self.assertEqual(self.volumes(),[])
+  self.assertEqual(result['status'],'at_limit');self.assertIn('maximum',result['note'])
+  self.states['media_player.left'].attributes['volume_level']=.02;self.states['media_player.right'].attributes['volume_level']=0
+  self.assertEqual((await self.runtime.step_volume(self.kitchen,-1))['status'],'completed')
+  self.assertEqual((await self.runtime.step_volume(self.kitchen,-1))['status'],'at_limit')
+  self.assertEqual(self.volumes(),[('media_player.left',0.0)])
+ async def test_no_speaker_to_move_is_an_error(self):
+  self.states['media_player.bedroom'].state='unavailable'
+  with self.assertRaises(ValueError):await self.runtime.music(self.bedroom,{'action':'volume_up'})
+ async def test_a_ducked_speaker_comes_back_one_step_from_where_it_was(self):
+  """The request is itself a voice turn, so the music is at a tenth of its level when the step arrives."""
+  from custom_components.echo_experience.ducking import DuckingManager
+  now=[0]
+  store=NS(async_load=AsyncMock(return_value=None),async_save=AsyncMock())
+  self.runtime.ducking=manager=DuckingManager(self.hass,self.profiles,store=store,clock=lambda:now[0])
+  self.states['assist_satellite.kitchen'].state='listening';await manager.async_reconcile()
+  self.assertEqual(self.volumes(),[('media_player.left',.06),('media_player.right',.05)])
+  result=await self.runtime.music(self.kitchen,{'action':'volume_up'})
+  self.assertEqual(result['status'],'completed')
+  self.assertEqual(len(self.volumes()),2,'still held down while the Echo answers')
+  self.states['assist_satellite.kitchen'].state='idle';now[0]=5;await manager.async_reconcile()
+  self.assertEqual(self.volumes()[2:],[('media_player.left',.65),('media_player.right',.53)])
+  self.assertEqual(manager.leases,{})
+ async def test_a_ducked_speaker_at_the_top_reports_the_limit(self):
+  self.states['media_player.right'].state='idle'
+  self.runtime.ducking=NS(leases={'media_player.left':{'original':1.0,'ducked':.1}},step=AsyncMock(return_value=1.0))
+  self.assertEqual((await self.runtime.step_volume(self.kitchen,1))['status'],'at_limit')
+  self.assertEqual(self.volumes(),[])
+ async def test_the_tool_offers_both_steps(self):
+  api=await module.ExperienceAPI(NS(config_entries=NS(async_entries=lambda d:[])),self.runtime).async_get_api_instance(NS(device_id='device-kitchen'))
+  tool=next(t for t in api.tools if t.name=='echo_music')
+  for action in ('volume_up','volume_down'):self.assertEqual(tool.parameters({'action':action})['action'],action)
+  self.assertIn('volume_up or volume_down',tool.description)
+  data,error=await tool.run(NS(tool_args={'action':'volume_down','volume':None}),NS(context=None,device_id='device-kitchen'))
+  self.assertFalse(error);self.assertEqual(data['direction'],'down')
+
 class SetupTest(unittest.IsolatedAsyncioTestCase):
  """async_setup_entry wires the shipped card, dashboard and stop route, and never lets one failure break the rest."""
  async def asyncSetUp(self):

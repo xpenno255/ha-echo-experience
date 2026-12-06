@@ -90,6 +90,43 @@ def heard_as_add(text):
     return re.sub(r'^(\W*)\w+', r'\1Add', text, count=1)
 
 
+# "Turn it up", "volume down", "a bit louder": one step on the room's speakers, done here so the music changes at
+# once and nothing is spoken over it. Only a phrase made of these words alone; one that says how much ("to 40",
+# "by ten", "right down", "all the way up") or names anything else ("turn the heating up") goes to the model.
+VOLUME_UP = {'up', 'louder', 'increase', 'raise'}
+VOLUME_DOWN = {'down', 'quieter', 'lower', 'decrease', 'reduce', 'softer'}
+VOLUME_SOUND = {'volume', 'music', 'sound', 'radio', 'sonos', 'song', 'songs'}
+VOLUME_CLEAR = {'louder', 'quieter', 'softer'}
+VOLUME_FILLER = {'turn', 'make', 'put', 'the', 'a', 'bit', 'little', 'slightly', 'please', 'can', 'could', 'you', 'just', 'it',
+                 'this', 'that', 'in', 'here', 'thanks', 'thank', 'again', 'ok', 'okay'}
+VOLUME_WORDS = VOLUME_UP | VOLUME_DOWN | VOLUME_SOUND | VOLUME_FILLER
+MAX_VOLUME_WORDS = 8
+REPLY_VOLUME = {1: 'Volume up.', -1: 'Volume down.'}
+REPLY_VOLUME_LIMIT = {1: 'The volume is already at its highest.', -1: 'The volume is already at its lowest.'}
+REPLY_VOLUME_FAILED = "Sorry, I couldn't change the volume."
+
+
+def volume_request(text):
+    """(direction, clear) for a plain louder or quieter request, else None. direction is 1 or -1.
+
+    clear: the phrase names the sound ("turn the volume up", "music down", "louder"). "Turn it up" and "turn
+    down" do not, and are about the music only while some is playing.
+    """
+    words = normalise(text).split()
+    while len(words) > 1 and words[0] in STOP_LEAD:
+        words = words[1:]
+    said = set(words)
+    if not words or len(words) > MAX_VOLUME_WORDS or not said <= VOLUME_WORDS:
+        return None
+    up, down = bool(said & VOLUME_UP), bool(said & VOLUME_DOWN)
+    if up == down:
+        return None
+    clear = bool(said & (VOLUME_SOUND | VOLUME_CLEAR))
+    if not clear and not said & {'turn', 'it'}:
+        return None
+    return (1 if up else -1), clear
+
+
 def looks_like_hint_list(text):
     """True for a transcript that is speech-to-text's hint list rather than a request."""
     return (text or '').count(',') >= HINT_LIST_COMMAS and len(normalise(text).split()) >= HINT_LIST_WORDS
@@ -179,6 +216,9 @@ class Relay:
             # this Echo the intent is clear enough to say it plainly; without one the words go on unchanged.
             _LOGGER.info('Echo Experience relay: %r taken as %r for %s', text, TIMER_STOP, p['id'])
             text = TIMER_STOP
+        wanted = volume_request(text)
+        if wanted and (wanted[1] or self.runtime.music_playing(p)):
+            return self.reply(user_input, await self.step_volume(p, wanted[0], text, user_input))
         added = heard_as_add(text)
         if added and self.runtime.timers(p):
             _LOGGER.info('Echo Experience relay: %r taken as %r for %s', text, added, p['id'])
@@ -195,6 +235,20 @@ class Relay:
             self.hass, text, user_input.conversation_id, user_input.context, language=user_input.language,
             agent_id=relay['fallback_agent'], device_id=user_input.device_id, satellite_id=getattr(user_input, 'satellite_id', None),
             extra_system_prompt=getattr(user_input, 'extra_system_prompt', None))
+
+    async def step_volume(self, p, direction, text, user_input):
+        """One step louder or quieter, and what to say about it: nothing while music plays (hearing it change is
+        the answer), a word or two on the Echo otherwise."""
+        try:
+            result = await self.runtime.step_volume(p, direction, context=user_input.context)
+        except Exception as err:  # noqa: BLE001 - a speaker that is away or refuses
+            _LOGGER.warning('Echo Experience relay: could not change the volume for %s: %s', p['id'], err)
+            speech = REPLY_VOLUME_FAILED
+        else:
+            _LOGGER.info('Echo Experience relay: %r taken as volume %s for %s (%s)', text, result['direction'], p['id'], result['status'])
+            speech = REPLY_VOLUME_LIMIT[direction] if result['status'] == 'at_limit' else '' if result['playing'] else REPLY_VOLUME[direction]
+        route = self.runtime.stop_route
+        return await route.voice_on_echo(user_input, speech) if speech and route else speech
 
     async def hand_off(self, p, service, data, context):
         """True once the Echo has taken the turn.

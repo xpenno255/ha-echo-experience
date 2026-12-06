@@ -7,6 +7,7 @@
       "device_id": "3cbf784cee34a3c4249e1cd03060b6dc",
       "music_player": "media_player.kitchen_sonos_group_ma",
       "music_assistant_entry": "01JFSPTJYGV580720DYSKY6CRK",
+      "volume_step": 0.05,
       "weather": "weather.met_office_weoley_castle",
       "dashboard": "echo-home/echo_show_8",
       "kiosk_navigation": "select.amzn_echo_show_8_dashboard_view",

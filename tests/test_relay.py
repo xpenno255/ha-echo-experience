@@ -116,6 +116,58 @@ class RelayTest(unittest.IsolatedAsyncioTestCase):
                 await self.relay.process(self.turn(heard))
                 self.runtime.stop_route.handle.assert_awaited_once()
         self.hass.services.async_call.assert_not_awaited()
+    # ---- louder / quieter
+    def with_music(self,state='playing'):
+        self.runtime.step_volume=AsyncMock(return_value={'status':'completed','direction':'up','playing':state=='playing'})
+        self.runtime.music_playing=Mock(return_value=state=='playing')
+        self.runtime.stop_route.voice_on_echo=AsyncMock(return_value='')
+    def test_plain_louder_and_quieter_phrases(self):
+        from custom_components.echo_experience.relay import volume_request
+        for heard,wanted in [('Turn the volume up.',(1,True)),('turn up the volume',(1,True)),('Volume down.',(-1,True)),('Turn the music down a bit, please.',(-1,True)),
+                             ('Louder.',(1,True)),('A bit quieter.',(-1,True)),('Make it louder',(1,True)),('Can you turn the radio up a little?',(1,True)),('Lower the volume.',(-1,True)),
+                             ('So, turn the sound down in here.',(-1,True)),('Alexa, increase the volume',(1,True)),
+                             ('Turn it up.',(1,False)),('Turn it down a bit.',(-1,False)),('turn down',(-1,False)),('Could you turn that up please',(1,False))]:
+            with self.subTest(heard=heard):self.assertEqual(volume_request(heard),wanted)
+        for heard in ('Turn the volume up to 40.','Turn it up by ten.','Turn the volume all the way up.','Turn the music right down.','Set the volume to thirty percent.','Turn the heating up.',
+                      'Turn the lights down.','Turn up the kitchen lights a bit.','Turn the music on.','Up.','Down please.','Lower.','Turn the volume up and down.','Volume.','Turn it off.',
+                      'What is the volume?','Turn the music up and set a five minute timer.',''):
+            with self.subTest(heard=heard):self.assertIsNone(volume_request(heard))
+    async def test_louder_while_music_plays_is_done_here_and_says_nothing(self):
+        self.with_music()
+        for heard,direction in [('Alexa, turn it up.',1),('Turn the volume down.',-1),('Louder!',1)]:
+            with self.subTest(heard=heard):
+                self.runtime.step_volume.reset_mock()
+                result=await self.relay.process(self.turn(heard))
+                self.runtime.step_volume.assert_awaited_once_with(self.runtime.profiles[0],direction,context=unittest.mock.ANY)
+                self.assertEqual(result.response.speech['plain']['speech'],'')
+        self.hass.services.async_call.assert_not_awaited()
+        self.runtime.stop_route.voice_on_echo.assert_not_awaited()
+    async def test_with_nothing_playing_the_echo_confirms_a_request_that_names_the_volume(self):
+        self.with_music('idle')
+        result=await self.relay.process(self.turn('Turn the volume down.'))
+        self.runtime.stop_route.voice_on_echo.assert_awaited_once_with(unittest.mock.ANY,'Volume down.')
+        self.assertEqual(result.response.speech['plain']['speech'],'','the Echo said it')
+        self.hass.services.async_call.assert_not_awaited()
+    async def test_turn_it_up_with_nothing_playing_is_left_to_the_model(self):
+        self.with_music('idle')
+        await self.relay.process(self.turn('Turn it up.'))
+        self.runtime.step_volume.assert_not_awaited()
+        self.assertEqual(self.hass.services.async_call.await_args.args[2]['prompt'],'Turn it up.')
+    async def test_the_end_of_the_scale_and_a_failure_are_said(self):
+        self.with_music()
+        self.runtime.stop_route.voice_on_echo=AsyncMock(side_effect=lambda user_input,speech:speech)
+        self.runtime.step_volume.return_value={'status':'at_limit','direction':'up','playing':True}
+        self.assertEqual((await self.relay.process(self.turn('Volume up.'))).response.speech['plain']['speech'],'The volume is already at its highest.')
+        self.runtime.step_volume.side_effect=ValueError('That speaker is unavailable')
+        with self.assertLogs(relay_module._LOGGER,'WARNING'):
+            self.assertEqual((await self.relay.process(self.turn('Volume down.'))).response.speech['plain']['speech'],"Sorry, I couldn't change the volume.")
+        self.hass.services.async_call.assert_not_awaited()
+    async def test_a_request_with_an_amount_goes_to_the_model(self):
+        self.with_music()
+        await self.relay.process(self.turn('Turn the volume up to forty.'))
+        self.runtime.step_volume.assert_not_awaited()
+        self.assertEqual(self.hass.services.async_call.await_args.args[2]['prompt'],'Turn the volume up to forty.')
+
     async def test_add_heard_as_at_is_sent_on_as_add_while_a_timer_runs(self):
         """2026-11-29: "Add 30 seconds on the timer" arrived as "At 30 seconds on the timer." and became a new timer."""
         self.with_timer()

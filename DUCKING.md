@@ -37,6 +37,10 @@ If the user or another controller changes a speaker's volume away from our ducke
 level, that new value is preserved. A change to exactly the ducked value cannot be
 distinguished from no change. Sonos rounds to whole percentage points.
 
+A louder or quieter request ("turn it up") made while a speaker is ducked moves the
+recorded original level by the profile's `volume_step` instead of the ducked one, so
+the speaker returns one step from where it was. See the README, "Louder and quieter".
+
 This is speaker-volume ducking, not a pause or Sonos snapshot/restore operation.
 It does not modify playback queues or groups. Existing Kiosk ducking can continue
 handling audio local to the Echo; the integration handles the separate Sonos output.

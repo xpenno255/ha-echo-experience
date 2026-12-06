@@ -54,7 +54,7 @@ Only the background changes. Every style keeps the same foreground: cover on the
 ## Everyday use
 
 - “Set a pasta timer for twelve minutes.” / “How long is left?” / “Pause the pasta timer.” / “Cancel the pasta timer.” / “Stop” or “Stop the timer” while its alarm sounds.
-- “Play Absolute Radio.” / “Play Mammoth.” / “Pause the music.” / “Set the music volume to thirty percent.”
+- “Play Absolute Radio.” / “Play Mammoth.” / “Pause the music.” / “Set the music volume to thirty percent.” / “Turn it up.” / “Turn the volume down.” / “Louder.”
 - “Will it rain tomorrow?” / “What is the weather this week?”
 - “How do I defrost 400 grams of mince in my microwave?”
 - “What is 350 Fahrenheit in Celsius?” / “Convert 250 grams to ounces.”
@@ -67,6 +67,15 @@ Playback on the profile's selected speaker switches an idle home screen to large
 The Kitchen Echo routes music exclusively to Kitchen Sonos Group (`media_player.kitchen_sonos_group_ma`). The Echo itself remains the speech and timer-alarm output and displays Sonos artwork and playback metadata. The group contains the two Play:5s bonded as Kitchen Sonos, Dining Room Sonos (Play:1), and Move Sonos (Move 2). Other Echo profiles can have their own configured music targets; a configured default is restored on integration/Core restart. Voice requests naming a configured speaker override the current selection. Generic device controls use Home Assistant's existing entity permissions and more-info dialogs.
 
 See [CONVERSIONS.md](CONVERSIONS.md) for supported units, the distance-conversion fix, upstream release review and HACS findings.
+
+## Louder and quieter
+
+“Turn it up”, “turn the volume down”, “louder”, “a bit quieter” and the like move the room's speakers one step. The step is the profile's `volume_step`, a share of full volume from 0.01 to 0.5; the default is 0.05, five points on a Sonos. Set it per Echo in `echo_experience.json`, for example `"volume_step": 0.08`, and reload the integration.
+
+- **Which speakers.** Each of the profile's `native_players` that is playing, else all of them; a profile without native players, or a request that names a speaker, moves that one player. Every speaker moves by the same step, so the balance between them stays as it was.
+- **While the music is ducked.** The request is itself a voice turn, so the speakers are at a tenth of their level when it arrives. The step is applied to the level each one goes back to, and the music returns there when the turn ends.
+- **From a relay input.** A phrase made only of the plain words (turn, volume, music, sound, radio, up, down, louder, quieter, a bit, please and similar) is carried out by the relay itself: no model, and nothing is said while music plays, since hearing it change is the answer. With nothing playing the Echo says “Volume up.” or “Volume down.” “Turn it up” and “turn down”, which do not name the sound, count only while music is playing. At the end of the scale the Echo says so.
+- **Everything else** goes to the model, which has `volume_up` and `volume_down` on `echo_music` for a request with no number (“it's too loud”) and `volume` for one with a number (“turn the volume up to 40”). Each call is one step: “turn it up a lot” is still one.
 
 ## Sonos ducking
 

@@ -1,5 +1,12 @@
 # Changes
 
+## 0.13.0 - Turn it up, turn it down
+
+- "Turn it up", "turn the volume down", "louder", "a bit quieter": one step on the room's speakers. Until now the model had only an exact level to set, so it guessed one ("louder" and "volume up" asked for 100 percent, "too loud" for 20) or said it did not know which speaker was meant.
+- The step is per Echo: `volume_step` in the profile, a share of full volume from 0.01 to 0.5, default 0.05 (five points). Each of the room's speakers that is playing moves by it, so the balance between them is kept.
+- Asked while the music is held down for the voice turn, the step goes on the level the music returns to, not on the ducked one.
+- From a relay input a plain request is carried out at once, without the model, and nothing is spoken while music plays. With nothing playing the Echo says "Volume up." or "Volume down."; at the end of the scale it says so. A request with an amount ("up to 40", "by ten") or about anything else ("turn the heating up") goes to the model as before.
+- The music tool has `volume_up` and `volume_down` for every other wording and for requests the Echo hears itself. One call is one step.
 ## 0.12.16 - Wake word hand-off: one satellite hears "Alexa", another supplies the audio
 
 - An Echo Dot detects "Alexa" better than a reSpeaker does, and a reSpeaker with Home Assistant's wake word verification can hand over the audio from before a run started. When one of an Echo's input satellites starts listening and another one has the `external_wake` action (firmware package [xpenno255/esphome-va-handoff](https://github.com/xpenno255/esphome-va-handoff)), that other satellite is told to start a run with its buffered audio. Its request is the one the Echo acts on.
