@@ -27,6 +27,7 @@ from .screen_hold import ScreenHold
 from .timer_journal import TimerJournal
 from .timer_bridge import Timers, settle
 from .relay import WakeCue
+from .handoff import WakeHandoff
 
 DOMAIN='echo_experience'
 EVENT='echo_experience_update'
@@ -92,6 +93,9 @@ async def async_setup_entry(hass, entry):
     runtime.wake_cue=WakeCue(hass,runtime)
     runtime.wake_cue.start()
     entry.async_on_unload(runtime.wake_cue.stop)
+    runtime.wake_handoff=WakeHandoff(hass,runtime)
+    runtime.wake_handoff.start()
+    entry.async_on_unload(runtime.wake_handoff.stop)
     await hass.config_entries.async_forward_entry_setups(entry,['conversation'])
     runtime.ducking=DuckingManager(hass,runtime.profiles,voice_sensor=lambda p:native.voice_state_entity(hass,identity(p,'native')))
     await runtime.ducking.async_start()
@@ -132,6 +136,7 @@ class Experience:
         self.screen_hold=None
         self.timer_journal=None
         self.stop_route=None
+        self.wake_handoff=None
         # Profile id -> when a wake word on an input satellite ended the answer this Echo was speaking.
         self.hushed={}
         self.overrides={}

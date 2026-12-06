@@ -74,6 +74,11 @@ def validate_profiles(config):
             value=relay.setdefault(key,default)
             if isinstance(value,bool) or not isinstance(value,int) or not 0<=value<=600:raise ValueError('Invalid relay '+key)
         if not isinstance(relay.setdefault('wake_cue',True),bool):raise ValueError('Invalid relay wake_cue')
+        # Wake word hand-off between input satellites (handoff.py): on by itself when one of them can take it.
+        if not isinstance(relay.setdefault('handoff',True),bool):raise ValueError('Invalid relay handoff')
+        if not isinstance(relay.setdefault('handoff_wake_word','Alexa Handoff'),str) or not relay['handoff_wake_word'].strip():raise ValueError('Invalid relay handoff_wake_word')
+        late=relay.setdefault('handoff_late_ms',150)
+        if isinstance(late,bool) or not isinstance(late,int) or not 0<=late<=1000:raise ValueError('Invalid relay handoff_late_ms')
         # Wake words an input satellite may send along with the request; taken off the front of the transcript.
         words=relay.setdefault('wake_words',['alexa'])
         if not isinstance(words,list) or not all(isinstance(w,str) and w.strip() for w in words):raise ValueError('Invalid relay wake_words')

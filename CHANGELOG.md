@@ -1,5 +1,13 @@
 # Changes
 
+## 0.12.16 - Wake word hand-off: one satellite hears "Alexa", another supplies the audio
+
+- An Echo Dot detects "Alexa" better than a reSpeaker does, and a reSpeaker with Home Assistant's wake word verification can hand over the audio from before a run started. When one of an Echo's input satellites starts listening and another one has the `external_wake` action (firmware package [xpenno255/esphome-va-handoff](https://github.com/xpenno255/esphome-va-handoff)), that other satellite is told to start a run with its buffered audio. Its request is the one the Echo acts on.
+- The first satellite's own request is the fallback. It is used when the other's run does not start (within 1.5 s of being asked), hears nothing, or has still not delivered 3 s after the first one's request arrived. Exactly one of the two requests reaches the Echo, and a fault on the second satellite leaves things as they were.
+- Nothing to configure: it applies when exactly one input satellite has the action and there is at least one other. `relay.handoff: false` in the profile turns it off; `relay.handoff_wake_word` (default "Alexa Handoff") is the phrase reported for the handed-off run, which the wake word verifier must know, and `relay.handoff_late_ms` (default 150) how long before the trigger the wake word ended.
+- The satellite that supplies the audio should not listen for the same wake word itself, or Home Assistant treats the two detections as duplicates and drops one.
+- No migration. Restart Core after updating.
+
 ## 0.12.15 - No timer without a spoken length; a stop just before the alarm
 
 Both from one evening (2026-12-04) on which a timer took three requests and three stops.

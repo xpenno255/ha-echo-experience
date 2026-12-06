@@ -299,9 +299,10 @@ class RelayTest(unittest.IsolatedAsyncioTestCase):
     # ---- validation and ducking
     def test_defaults_and_validation(self):
         p=validate_profiles({'devices':[{k:v for k,v in config()['devices'][0].items() if k!='input_satellites'}]})['devices'][0]
-        self.assertEqual((p['input_satellites'],p['relay']),([],{'pipeline':1,'duration':15,'wake_cue':True,'wake_words':['alexa'],'fallback_agent':'conversation.home_assistant'}))
+        self.assertEqual((p['input_satellites'],p['relay']),([],{'pipeline':1,'duration':15,'wake_cue':True,'handoff':True,'handoff_wake_word':'Alexa Handoff','handoff_late_ms':150,'wake_words':['alexa'],'fallback_agent':'conversation.home_assistant'}))
         for bad in ({'input_satellites':['light.x']},{'input_satellites':'x'},{'input_satellites':['assist_satellite.kitchen']},{'input_satellites':[PE,PE]},
-                    {'relay':{'pipeline':True}},{'relay':{'duration':-1}},{'relay':{'wake_cue':'yes'}},{'relay':{'fallback_agent':'x'}},{'relay':[]},{'relay':{'wake_words':'alexa'}},{'relay':{'wake_words':['']}}):
+                    {'relay':{'pipeline':True}},{'relay':{'duration':-1}},{'relay':{'wake_cue':'yes'}},{'relay':{'fallback_agent':'x'}},{'relay':[]},{'relay':{'wake_words':'alexa'}},{'relay':{'wake_words':['']}},
+                    {'relay':{'handoff':'yes'}},{'relay':{'handoff_wake_word':' '}},{'relay':{'handoff_late_ms':-5}},{'relay':{'handoff_late_ms':True}}):
             with self.assertRaises(ValueError,msg=bad):validate_profiles(config(**bad))
     def test_input_satellite_cannot_belong_to_two_profiles(self):
         cfg=config();other=copy.deepcopy(cfg['devices'][0]);other.update(id='bed',satellite='assist_satellite.bed',device_id='dev-bed');other.pop('native');other.pop('ducking');cfg['devices'].append(other)

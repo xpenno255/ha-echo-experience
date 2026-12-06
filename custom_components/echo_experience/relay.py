@@ -150,8 +150,12 @@ class Relay:
             native.warn_once('relay_unknown', 'Echo Experience relay: device %s is not in any profile input_satellites', user_input.device_id)
             return self.reply(user_input, "This device isn't set up to relay to an Echo.")
         relay = p['relay']
-        hushed = time.monotonic() - self.runtime.hushed.pop(p['id'], float('-inf')) < HUSH_WINDOW
         text = strip_wake_word(user_input.text, relay['wake_words'])
+        # Wake word hand-off: two input satellites relay the same request and exactly one is acted on.
+        handoff = getattr(self.runtime, 'wake_handoff', None)
+        if handoff is not None and not await handoff.take(p, user_input, bool(normalise(text))):
+            return self.reply(user_input)
+        hushed = time.monotonic() - self.runtime.hushed.pop(p['id'], float('-inf')) < HUSH_WINDOW
         if not normalise(text):
             return self.reply(user_input)  # the wake word and nothing after it
         if looks_like_hint_list(text):
