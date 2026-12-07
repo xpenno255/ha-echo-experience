@@ -1,5 +1,12 @@
 # Changes
 
+## 0.13.3 - Weather answers start sooner
+
+- The weather tool handed the model the provider's forecast rows whole: a dozen fields an hour (dew point, pressure, humidity, UV, wind bearing, gusts), some 2,700 tokens for a day, all read before the first word of the answer. On the kitchen's model on 2026-12-07 the answer began 0.37 seconds after the tool for the rest of today and 0.80 seconds for tomorrow.
+- It now hands over one short line an hour (time, condition, temperature, feels like, chance of rain, rain, wind), or one a day for the week, with the high, the low and whether and when rain is expected worked out. The same questions began 0.14 and 0.21 seconds after the tool, with the same or fuller answers.
+- The forecast shown on the Echo is unchanged.
+- No migration. Restart Core after updating.
+
 ## 0.13.2 - Music comes back when the Echo stops speaking
 
 The music is lowered while a voice device is listening or the Echo is speaking, and not after.

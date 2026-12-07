@@ -20,7 +20,7 @@ from .music import resolve_music, library_station
 from .music_fallback import resolve_with_fallback
 from .music_backend import MusicBackend
 from .ducking import DuckingManager
-from .core import validate_profiles, route_profile, convert, VIEWS, normalize_timer_name, match_timers, timer_words, spoken_seconds, apply_profile_options, identity, identities, match_identity, satellites, device_ids, runtime_overrides, input_satellites, volume_level
+from .core import validate_profiles, route_profile, convert, VIEWS, normalize_timer_name, match_timers, timer_words, spoken_seconds, apply_profile_options, identity, identities, match_identity, satellites, device_ids, runtime_overrides, input_satellites, volume_level, forecast_brief
 from . import frontend, dashboard, native
 from .stop_route import StopRoute, PLAYING
 from .screen_hold import ScreenHold
@@ -405,10 +405,11 @@ class Experience:
             if not stamp:continue
             local=dt_util.as_local(stamp)
             if period=='week' or (period=='today' and local.date()==now.date() and local>=now-timedelta(hours=1)) or (period=='tomorrow' and local.date()==(now+timedelta(days=1)).date()) or (period=='next_hours' and now-timedelta(hours=1)<=local<=now+timedelta(hours=12)):
-                chosen.append(item)
-        answer={**forecast,'period':period,'requested_forecast':chosen}
+                chosen.append((local.strftime('%a %d') if period=='week' else local.strftime('%H:%M'),item))
         await self.publish(p,'weather',{'period':period})
-        return {'source':forecast['source'],'temperature_unit':forecast['temperature_unit'],'current_temperature':forecast['temperature'],'period':period,'forecast':chosen,'note':'Summarise only the requested period. Missing precipitation is unknown, not zero.'}
+        # Short lines, not the provider's rows: the model reads the whole result before it answers (core.forecast_brief).
+        return {'source':forecast['source'],'temperature_unit':forecast['temperature_unit'],'current_temperature':forecast['temperature'],'period':period,
+                **forecast_brief(chosen,daily=period=='week'),'note':'Summarise only the requested period. An empty rain_mm is unknown, not zero.'}
 
     def speaker(self,p,args):
         requested=args.get('speaker')
