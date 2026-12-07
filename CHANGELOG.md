@@ -1,5 +1,12 @@
 # Changes
 
+## 0.13.4 - The wake word wakes the Echo's screen
+
+- When an input satellite hears the wake word, the Echo's screensaver ends at once (the profile's `kiosk_screensaver` switch is turned off), as the screen of an Echo wakes when it is spoken to. Until now it ended when the request arrived, a few seconds later, and the Echo spent the start of its turn leaving it: on the kitchen Show on 2026-12-07 the first sound came 0.89 seconds after the request with the screen dimmed, and 0.76 seconds with the screensaver ended three seconds before.
+- A wake word with nothing after it leaves the screen awake until the screensaver's own timeout.
+- `relay.wake_screen: false` in a profile turns it off. Nothing happens for an Echo without `kiosk_screensaver`.
+- No migration. Restart Core after updating.
+
 ## 0.13.3 - Weather answers start sooner
 
 - The weather tool handed the model the provider's forecast rows whole: a dozen fields an hour (dew point, pressure, humidity, UV, wind bearing, gusts), some 2,700 tokens for a day, all read before the first word of the answer. On the kitchen's model on 2026-12-07 the answer began 0.37 seconds after the tool for the rest of today and 0.80 seconds for tomorrow.

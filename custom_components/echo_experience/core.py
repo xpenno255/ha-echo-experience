@@ -78,6 +78,8 @@ def validate_profiles(config):
             value=relay.setdefault(key,default)
             if isinstance(value,bool) or not isinstance(value,int) or not 0<=value<=600:raise ValueError('Invalid relay '+key)
         if not isinstance(relay.setdefault('wake_cue',True),bool):raise ValueError('Invalid relay wake_cue')
+        # The wake word ends the Echo's screensaver (relay.WakeCue.wake_screen), so the request finds it awake.
+        if not isinstance(relay.setdefault('wake_screen',True),bool):raise ValueError('Invalid relay wake_screen')
         # Wake word hand-off between input satellites (handoff.py): on by itself when one of them can take it.
         if not isinstance(relay.setdefault('handoff',True),bool):raise ValueError('Invalid relay handoff')
         if not isinstance(relay.setdefault('handoff_wake_word','Alexa Handoff'),str) or not relay['handoff_wake_word'].strip():raise ValueError('Invalid relay handoff_wake_word')

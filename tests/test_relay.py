@@ -332,6 +332,39 @@ class RelayTest(unittest.IsolatedAsyncioTestCase):
         with self.voice('responding'):
             await self.changed(cue,'idle','listening');await asyncio.sleep(0)
         self.hass.services.async_call.assert_not_awaited();self.assertEqual(cue.runtime.hushed,{})
+    # ---- the wake word wakes the Echo's screen
+    def screen(self,relay=None):
+        extra={'kiosk_screensaver':'switch.ks_screensaver'}
+        if relay is not None:extra['relay']=relay
+        return WakeCue(self.hass,Experience(self.hass,validate_profiles(config(**extra))))
+    async def test_wake_word_ends_the_screensaver(self):
+        cue=self.screen({'wake_cue':False});self.states['switch.ks_screensaver']=NS(state='on')
+        with self.voice('idle'):
+            await self.changed(cue,'idle','listening');await asyncio.sleep(0)
+        self.hass.services.async_call.assert_awaited_once_with('switch','turn_off',{'entity_id':'switch.ks_screensaver'},blocking=False)
+    async def test_an_awake_screen_and_an_echo_without_the_switch_are_left_alone(self):
+        for state in ('off','unavailable',None):
+            with self.subTest(state=state),self.voice('idle'):
+                cue=self.screen({'wake_cue':False});self.states['switch.ks_screensaver']=NS(state=state) if state else None
+                await self.changed(cue,'idle','listening');await asyncio.sleep(0)
+        cue=WakeCue(self.hass,Experience(self.hass,validate_profiles(config(relay={'wake_cue':False}))))
+        with self.voice('idle'):
+            await self.changed(cue,'idle','listening');await asyncio.sleep(0)
+        self.hass.services.async_call.assert_not_awaited()
+    async def test_waking_the_screen_can_be_turned_off_and_fails_soft(self):
+        cue=self.screen({'wake_cue':False,'wake_screen':False});self.states['switch.ks_screensaver']=NS(state='on')
+        with self.voice('idle'):
+            await self.changed(cue,'idle','listening');await asyncio.sleep(0)
+        self.hass.services.async_call.assert_not_awaited()
+        cue=self.screen({'wake_cue':False});self.hass.services.async_call.side_effect=RuntimeError('boom')
+        await cue.wake_screen(cue.runtime.profiles[0])
+        with self.assertRaises(ValueError):validate_profiles(config(relay={'wake_screen':'yes'}))
+    async def test_only_input_satellites_wake_the_screen(self):
+        cue=self.screen({'wake_cue':False});self.states['switch.ks_screensaver']=NS(state='on')
+        with self.voice('idle'):
+            await self.changed(cue,'idle','listening',entity='assist_satellite.other');await asyncio.sleep(0)
+        self.hass.services.async_call.assert_not_awaited()
+
     async def test_only_input_satellites_quieten_the_echo(self):
         cue=WakeCue(self.hass,self.runtime)
         with self.voice('responding'):
@@ -354,7 +387,7 @@ class RelayTest(unittest.IsolatedAsyncioTestCase):
     # ---- validation and ducking
     def test_defaults_and_validation(self):
         p=validate_profiles({'devices':[{k:v for k,v in config()['devices'][0].items() if k!='input_satellites'}]})['devices'][0]
-        self.assertEqual((p['input_satellites'],p['relay']),([],{'pipeline':1,'duration':15,'wake_cue':True,'handoff':True,'handoff_wake_word':'Alexa Handoff','handoff_late_ms':150,'wake_words':['alexa'],'fallback_agent':'conversation.home_assistant'}))
+        self.assertEqual((p['input_satellites'],p['relay']),([],{'pipeline':1,'duration':15,'wake_cue':True,'wake_screen':True,'handoff':True,'handoff_wake_word':'Alexa Handoff','handoff_late_ms':150,'wake_words':['alexa'],'fallback_agent':'conversation.home_assistant'}))
         for bad in ({'input_satellites':['light.x']},{'input_satellites':'x'},{'input_satellites':['assist_satellite.kitchen']},{'input_satellites':[PE,PE]},
                     {'relay':{'pipeline':True}},{'relay':{'duration':-1}},{'relay':{'wake_cue':'yes'}},{'relay':{'fallback_agent':'x'}},{'relay':[]},{'relay':{'wake_words':'alexa'}},{'relay':{'wake_words':['']}},
                     {'relay':{'handoff':'yes'}},{'relay':{'handoff_wake_word':' '}},{'relay':{'handoff_late_ms':-5}},{'relay':{'handoff_late_ms':True}}):

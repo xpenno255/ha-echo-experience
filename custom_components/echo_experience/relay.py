@@ -322,6 +322,7 @@ class WakeCue:
         entity = event.data.get('entity_id')
         if entity in self.inputs:
             self.hass.async_create_task(self.hush(self.inputs[entity]), 'Echo Experience wake hush')
+            self.hass.async_create_task(self.wake_screen(self.inputs[entity]), 'Echo Experience wake screen')
         if entity in self.owners:
             self.hass.async_create_task(self.cue(self.owners[entity]), 'Echo Experience wake cue')
 
@@ -341,6 +342,24 @@ class WakeCue:
             await native.end_turn(self.hass, ident, HANDOFF_TIMEOUT)
         except Exception as err:  # noqa: BLE001
             native.warn_once('wake_hush', 'Echo Experience: could not quieten the Echo on a wake word (%s)', err)
+
+    async def wake_screen(self, p):
+        """The wake word wakes the Echo's screen, as it does on an Echo itself.
+
+        The request reaches the Echo a few seconds after the wake word. An Echo that has to leave its screensaver
+        at that moment answers later: measured on the kitchen Show on 2026-12-07, 0.89 s from the request to the
+        first sound with the screen dimmed, 0.76 s with the screensaver ended three seconds before. So it is ended
+        when an input satellite starts listening (`relay.wake_screen`, on unless set false).
+        """
+        entity = p.get('kiosk_screensaver')
+        if not entity or not p['relay'].get('wake_screen', True):
+            return
+        try:
+            if getattr(self.hass.states.get(entity), 'state', None) != 'on':
+                return
+            await self.hass.services.async_call('switch', 'turn_off', {'entity_id': entity}, blocking=False)
+        except Exception as err:  # noqa: BLE001
+            native.warn_once('wake_screen', 'Echo Experience: could not wake the Echo\'s screen on a wake word (%s)', err)
 
     async def cue(self, p):
         service = vs_service(self.hass, p, 'notification')
