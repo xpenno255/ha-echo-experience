@@ -7,7 +7,7 @@ from datetime import timedelta
 
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import callback
-from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
+from homeassistant.helpers.event import async_call_later, async_track_state_change_event, async_track_time_interval
 from homeassistant.helpers.storage import Store
 
 from .core import satellites, input_satellites, volume_level
@@ -15,6 +15,13 @@ from .core import satellites, input_satellites, volume_level
 _LOGGER = logging.getLogger(__name__)
 ACTIVE_STATES = {'listening', 'processing', 'responding', 'thinking', 'speaking'}
 EPSILON = 0.0001
+# States in which a voice device is itself talking. When it goes idle from one of these its turn is over, so the
+# music comes back after this long; idle from listening or processing may be a request on its way to the Echo
+# (a relay input hands over and goes idle), and waits the profile's restore_delay for that Echo to take it up.
+SPEAKING_STATES = {'responding', 'speaking'}
+ANSWER_END_DELAY = 0.2
+# A request dealt with silently (turn_over) ends its devices' turn for this long, unless one listens again first.
+OVER_SECONDS = 5
 # How long a speaker restored without having reported its duck is watched for that report.
 SETTLE_SECONDS = 6
 
@@ -47,6 +54,10 @@ class DuckingManager:
         self.settling = {}
         self.started = {}
         self.last_active = {}
+        self.spoke = {}
+        self.over = {}
+        self.later = None
+        self.wake = None
         self.lock = asyncio.Lock()
         self.unsubscribers = []
         self.task = None
@@ -60,6 +71,8 @@ class DuckingManager:
         for player in list(self.leases):
             await self._restore(player)
         watched = self.players | set(self.sources) | set(self.leases)
+        if self.later is None:
+            self.later = lambda delay: async_call_later(self.hass, delay, self._changed)
         if watched:
             self.unsubscribers.append(async_track_state_change_event(self.hass, watched, self._changed))
             self.unsubscribers.append(async_track_time_interval(self.hass, self._changed, timedelta(seconds=1)))
@@ -154,23 +167,35 @@ class DuckingManager:
                 return
             now = self.clock()
             desired = {}
+            soonest = math.inf
             for satellite, configs in self.sources.items():
                 state = self.hass.states.get(satellite)
                 active = state is not None and state.state in ACTIVE_STATES
                 if active:
                     self.started.setdefault(satellite, now)
                     self.last_active[satellite] = now
+                    self.spoke[satellite] = state.state in SPEAKING_STATES
+                    if state.state == 'listening' and now > self.over.get(satellite, math.inf):
+                        self.over.pop(satellite, None)  # a new request
                 else:
                     started = self.started.pop(satellite, None)
                     if started is not None and now - started >= min(c['max_duration'] for c in configs):
                         self.last_active.pop(satellite, None)
+                    elif started is not None:
+                        # The moment it stopped, as near as a state change tells: the delays below count from here.
+                        self.last_active[satellite] = now
                 for cfg in configs:
                     within_limit = not active or now - self.started[satellite] < cfg['max_duration']
-                    cooling = (state is not None and state.state == 'idle'
-                               and now - self.last_active.get(satellite, -math.inf) < cfg['restore_delay'])
+                    ended = self.spoke.get(satellite) or now - self.over.get(satellite, -math.inf) < OVER_SECONDS
+                    delay = min(cfg['restore_delay'], ANSWER_END_DELAY) if ended else cfg['restore_delay']
+                    left = self.last_active.get(satellite, -math.inf) + delay - now
+                    cooling = state is not None and state.state == 'idle' and left > 0
+                    if cooling:
+                        soonest = min(soonest, left)
                     if within_limit and (active or cooling):
                         for player in cfg['players']:
                             desired[player] = min(desired.get(player, 1), cfg['volume_factor'])
+            self._wake_in(soonest)
             for player, lease in self.leases.items():
                 level = self._volume(player)
                 if level is not None and abs(level - lease['ducked']) < EPSILON:
@@ -195,8 +220,24 @@ class DuckingManager:
                 except Exception:
                     _LOGGER.warning('Could not duck %s; recovery record retained', player, exc_info=True)
 
+    def turn_over(self, satellites):
+        """A request these voice devices heard was carried out without anything being said (a volume step done
+        by the relay): nothing follows their going idle, so the music need not wait for an Echo to take over."""
+        now = self.clock()
+        for satellite in satellites:
+            self.over[satellite] = now
+
+    def _wake_in(self, seconds):
+        """Look again when the earliest restore falls due, rather than at the next one-second tick."""
+        if self.wake is not None:
+            self.wake()
+            self.wake = None
+        if self.later is not None and math.isfinite(seconds):
+            self.wake = self.later(seconds + 0.01)
+
     async def async_close(self):
         self.closed = True
+        self._wake_in(math.inf)
         for unsubscribe in self.unsubscribers:
             unsubscribe()
         self.unsubscribers.clear()

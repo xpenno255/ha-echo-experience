@@ -43,9 +43,72 @@ class DuckingTest(unittest.IsolatedAsyncioTestCase):
         self.set('sensor.ks_voice_satellite', 'responding');self.now = 6;await manager.async_reconcile()
         self.assertEqual(len(self.calls), 2, 'still ducked five seconds after the input satellite went idle')
         self.set('sensor.ks_voice_satellite', 'idle');self.now = 6.5;await manager.async_reconcile()
-        self.assertEqual(len(self.calls), 2, 'the restore delay applies after the answer too')
-        self.now = 7.6;await manager.async_reconcile()
+        self.assertEqual(len(self.calls), 2, 'not in the same instant: a state can flicker')
+        self.now = 6.75;await manager.async_reconcile()
+        self.assertEqual(self.calls[2:], [('media_player.left', .74), ('media_player.right', .09)], 'back a moment after the answer ends')
+
+    def relayed(self, later=None):
+        self.set('assist_satellite.dot', 'idle');self.set('sensor.ks_voice_satellite', 'idle')
+        profile = {'satellite': 'assist_satellite.kitchen', 'input_satellites': ['assist_satellite.dot'], 'ducking': self.cfg}
+        manager = DuckingManager(self.hass, [profile], store=self.store, clock=lambda: self.now, voice_sensor=lambda p: 'sensor.ks_voice_satellite')
+        manager.later = later
+        return manager
+
+    async def test_an_input_that_has_only_listened_holds_the_music_down_for_the_echo_to_take_over(self):
+        """Idle after listening or processing is a request on its way to the Echo, not the end of the turn."""
+        manager = self.relayed()
+        self.set('assist_satellite.dot', 'listening');await manager.async_reconcile()
+        self.set('assist_satellite.dot', 'processing');self.now = 2;await manager.async_reconcile()
+        self.set('assist_satellite.dot', 'idle');self.now = 2.1;await manager.async_reconcile()
+        self.now = 2.6;await manager.async_reconcile()
+        self.assertEqual(len(self.calls), 2, 'half a second later the Echo may still be about to answer')
+        self.now = 3.2;await manager.async_reconcile()
+        self.assertEqual(len(self.calls), 4, 'nothing followed: back after the restore delay')
+
+    async def test_music_that_starts_as_the_answer_ends_dips_only_for_a_moment(self):
+        """2026-12-06 17:43: the speakers began playing 30 ms before the Echo stopped speaking and stayed down 1.4 s."""
+        manager = self.relayed()
+        self.set('media_player.left', 'idle', .74);self.set('media_player.right', 'idle', .09)
+        self.set('sensor.ks_voice_satellite', 'responding');await manager.async_reconcile()
+        self.set('media_player.left', 'playing', .74);self.now = 4.0;await manager.async_reconcile()
+        self.assertEqual(self.calls, [('media_player.left', .07)])
+        self.set('sensor.ks_voice_satellite', 'idle');self.now = 4.03;await manager.async_reconcile()
+        self.now = 4.25;await manager.async_reconcile()
+        self.assertEqual(self.calls[1:], [('media_player.left', .74)])
+
+    async def test_a_request_done_without_a_word_brings_the_music_straight_back(self):
+        """"Turn it up" is carried out by the relay: no Echo turn follows the input going idle."""
+        manager = self.relayed()
+        self.set('assist_satellite.dot', 'listening');await manager.async_reconcile()
+        self.set('assist_satellite.dot', 'processing');self.now = 2;await manager.async_reconcile()
+        manager.turn_over(['assist_satellite.dot'])
+        self.set('assist_satellite.dot', 'idle');self.now = 2.05;await manager.async_reconcile()
+        self.assertEqual(len(self.calls), 2)
+        self.now = 2.3;await manager.async_reconcile()
         self.assertEqual(self.calls[2:], [('media_player.left', .74), ('media_player.right', .09)])
+        # The next request is its own: handed to the Echo, it waits for the Echo again.
+        self.set('media_player.left', 'playing', .74);self.set('media_player.right', 'playing', .09)
+        self.set('assist_satellite.dot', 'listening');self.now = 4;await manager.async_reconcile()
+        self.set('assist_satellite.dot', 'idle');self.now = 5;await manager.async_reconcile()
+        self.now = 5.5;await manager.async_reconcile()
+        self.assertEqual(len(self.calls), 6, 'still down half a second after the hand-over')
+
+    async def test_the_restore_is_timed_and_does_not_wait_for_the_next_tick(self):
+        asked, cancelled = [], []
+        manager = self.relayed(later=lambda seconds: asked.append(seconds) or (lambda: cancelled.append(seconds)))
+        self.set('sensor.ks_voice_satellite', 'responding');await manager.async_reconcile()
+        self.assertEqual(asked, [], 'nothing to wait for while it speaks')
+        self.set('sensor.ks_voice_satellite', 'idle');self.now = 3;await manager.async_reconcile()
+        self.assertAlmostEqual(asked[-1], .21)
+        self.now = 3.21;await manager.async_reconcile()
+        self.assertEqual(self.calls[2:], [('media_player.left', .74), ('media_player.right', .09)])
+        self.assertEqual(len(asked), 1);self.assertEqual(len(cancelled), 1, 'the spent timer is dropped')
+        # A relay input that only listened waits the profile's restore delay.
+        self.set('assist_satellite.dot', 'processing');self.now = 10;await manager.async_reconcile()
+        self.set('assist_satellite.dot', 'idle');self.now = 10.5;await manager.async_reconcile()
+        self.assertAlmostEqual(asked[-1], 1.01)
+        await manager.async_close()
+        self.assertEqual(len(cancelled), 2)
 
     async def test_without_a_voice_sensor_nothing_changes(self):
         manager = DuckingManager(self.hass, [{'satellite': 'assist_satellite.kitchen', 'ducking': self.cfg}], store=self.store, voice_sensor=lambda p: None)
@@ -75,6 +138,7 @@ class DuckingTest(unittest.IsolatedAsyncioTestCase):
 
     async def idle(self, entity='assist_satellite.kitchen'):
         self.set(entity, 'idle')
+        await self.manager.async_reconcile()  # the state change itself
         self.now += 2
         await self.manager.async_reconcile()
 

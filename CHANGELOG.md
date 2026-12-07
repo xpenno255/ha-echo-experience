@@ -1,5 +1,14 @@
 # Changes
 
+## 0.13.2 - Music comes back when the Echo stops speaking
+
+The music is lowered while a voice device is listening or the Echo is speaking, and not after.
+
+- It used to return one to two seconds after the Echo went quiet: a one-second delay, checked once a second. On 2026-12-06 music that began 30 ms before the end of an answer started, dropped for 1.4 seconds and came back. When a device goes idle from speaking, its turn is over and the music now returns 0.2 seconds later, at that moment rather than at the next tick.
+- A relay input that has only listened still holds the music down for the profile's `restore_delay` (one second by default): its request is on its way to the Echo, which takes it up within about a third of a second.
+- A request the relay carries out without a word ("turn it up" while music plays, or the wake word and nothing after it) ends the turn too, so the music is back, at its new level, 0.2 seconds after the input goes idle.
+- No migration. Restart Core after updating.
+
 ## 0.13.1 - A speaker that reports its ducked volume late is no longer left quiet
 
 - Music that started just before the Echo finished answering could leave a speaker at its ducked level. On 2026-12-06 "play ..." started the group 1.8 seconds before the answer ended: two speakers showed the lowered volume at once and came back, the Play:5 pair showed it 3.9 seconds later. By then the restore had run, read the pair's old level as someone else having changed the volume, and let it go at 4 percent.

@@ -121,6 +121,7 @@ class RelayTest(unittest.IsolatedAsyncioTestCase):
         self.runtime.step_volume=AsyncMock(return_value={'status':'completed','direction':'up','playing':state=='playing'})
         self.runtime.music_playing=Mock(return_value=state=='playing')
         self.runtime.stop_route.voice_on_echo=AsyncMock(return_value='')
+        self.runtime.ducking=NS(turn_over=Mock())
     def test_plain_louder_and_quieter_phrases(self):
         from custom_components.echo_experience.relay import volume_request
         for heard,wanted in [('Turn the volume up.',(1,True)),('turn up the volume',(1,True)),('Volume down.',(-1,True)),('Turn the music down a bit, please.',(-1,True)),
@@ -142,10 +143,12 @@ class RelayTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result.response.speech['plain']['speech'],'')
         self.hass.services.async_call.assert_not_awaited()
         self.runtime.stop_route.voice_on_echo.assert_not_awaited()
+        self.runtime.ducking.turn_over.assert_called_with([PE])
     async def test_with_nothing_playing_the_echo_confirms_a_request_that_names_the_volume(self):
         self.with_music('idle')
         result=await self.relay.process(self.turn('Turn the volume down.'))
         self.runtime.stop_route.voice_on_echo.assert_awaited_once_with(unittest.mock.ANY,'Volume down.')
+        self.runtime.ducking.turn_over.assert_not_called()
         self.assertEqual(result.response.speech['plain']['speech'],'','the Echo said it')
         self.hass.services.async_call.assert_not_awaited()
     async def test_turn_it_up_with_nothing_playing_is_left_to_the_model(self):

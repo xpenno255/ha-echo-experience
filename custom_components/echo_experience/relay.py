@@ -194,6 +194,7 @@ class Relay:
             return self.reply(user_input)
         hushed = time.monotonic() - self.runtime.hushed.pop(p['id'], float('-inf')) < HUSH_WINDOW
         if not normalise(text):
+            self.turn_over(p)
             return self.reply(user_input)  # the wake word and nothing after it
         if looks_like_hint_list(text):
             # The model would answer "I'm not sure what you'd like me to do with that list". The Echo says it did
@@ -247,8 +248,16 @@ class Relay:
         else:
             _LOGGER.info('Echo Experience relay: %r taken as volume %s for %s (%s)', text, result['direction'], p['id'], result['status'])
             speech = REPLY_VOLUME_LIMIT[direction] if result['status'] == 'at_limit' else '' if result['playing'] else REPLY_VOLUME[direction]
+        if not speech:
+            self.turn_over(p)
         route = self.runtime.stop_route
         return await route.voice_on_echo(user_input, speech) if speech and route else speech
+
+    def turn_over(self, p):
+        """Nothing will be said for this request, so the music it lowered can come straight back."""
+        ducking = getattr(self.runtime, 'ducking', None)
+        if ducking is not None:
+            ducking.turn_over(input_satellites(p))
 
     async def hand_off(self, p, service, data, context):
         """True once the Echo has taken the turn.

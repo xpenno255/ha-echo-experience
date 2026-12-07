@@ -10,8 +10,13 @@ processing or responding (the older thinking/speaking names are supported too).
 The three configured Sonos entities cover four physical speakers because the two
 Play:5s are a bonded stereo pair. No group-average volume is used.
 
-After all voice devices sharing a speaker are idle for one second, the original
-individual volume is restored. Follow-up conversations do not repeatedly multiply
+The music is down while a voice device is listening or speaking and comes back when
+the turn ends (0.13.2). A device that goes idle from speaking has finished: the original
+individual volume is restored 0.2 seconds later. A relay input that goes idle after only
+listening has handed its request to the Echo, so the music stays down for `restore_delay`
+(one second) until the Echo's own turn state takes over; if the relay dealt with the
+request itself without a word ("turn it up"), it says so and the music returns after
+0.2 seconds as well. Follow-up conversations do not repeatedly multiply
 the volume down. A voice disconnect releases ownership immediately; a stuck active
 state is limited to two minutes. These defaults are configurable in `profiles.json`:
 

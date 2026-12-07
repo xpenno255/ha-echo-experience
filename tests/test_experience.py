@@ -597,7 +597,7 @@ class VolumeStepTest(unittest.IsolatedAsyncioTestCase):
   result=await self.runtime.music(self.kitchen,{'action':'volume_up'})
   self.assertEqual(result['status'],'completed')
   self.assertEqual(len(self.volumes()),2,'still held down while the Echo answers')
-  self.states['assist_satellite.kitchen'].state='idle';now[0]=5;await manager.async_reconcile()
+  self.states['assist_satellite.kitchen'].state='idle';await manager.async_reconcile();now[0]=5;await manager.async_reconcile()
   self.assertEqual(self.volumes()[2:],[('media_player.left',.65),('media_player.right',.53)])
   self.assertEqual(manager.leases,{})
  async def test_a_ducked_speaker_at_the_top_reports_the_limit(self):
