@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from homeassistant.components.conversation.chat_log import current_chat_log
 import custom_components.echo_experience as ee
@@ -21,7 +21,7 @@ class PowerTest(IsolatedAsyncioTestCase):
         self.states = {}
         self.areas = {}
         for area in ('study', 'living_room', 'studio'):
-            self.areas[area] = NS(name=area.replace('_', ' ').title())
+            self.areas[area] = NS(id=area, aliases=set(), name=area.replace('_', ' ').title())
             satellite = 'assist_satellite.' + area
             entities[satellite] = NS(area_id=area, device_id=area)
             self.cfg['devices'].append(dict(id=area, area_id=area, screenless=True, device_id=area,
@@ -30,17 +30,21 @@ class PowerTest(IsolatedAsyncioTestCase):
         entities[show['satellite']] = NS(area_id=None, device_id=show['device_id'])
         for key, area, platform in [(STUDY, 'study', 'samsungtv'), (LIVING, 'living_room', 'webostv'),
                                     (TREE, 'living_room', 'govee_light_local')]:
-            entities[key] = NS(area_id=area, platform=platform, disabled_by=None)
+            entities[key] = NS(area_id=area, platform=platform, disabled_by=None, aliases=[])
             self.states[key] = NS(state='off', attributes={'device_class': 'tv', 'supported_features': 384})
         self.states[LIVING].attributes['friendly_name'] = 'LG webOS Smart TV'
+        entities[LIVING].aliases = ['LG webOS Smart TV']
+        for entity in entities.values():
+            entity.disabled_by = None
         self.call = AsyncMock()
         self.hass = NS(services=NS(async_call=self.call), states=NS(get=self.states.get),
                        config_entries=NS(async_entries=lambda _: []))
         self.runtime = ee.Experience(self.hass, ee.room_config(self.cfg, {}))
         self.context = NS(user_id=None)
-        self.enterContext(patch.object(ee.er, 'async_get', return_value=NS(async_get=entities.get)))
+        self.enterContext(patch.object(ee.er, 'async_get', return_value=NS(async_get=entities.get, entities=entities)))
         self.enterContext(patch.object(ee.er, 'async_get_effective_area_id', side_effect=lambda h, e: e.area_id))
-        self.enterContext(patch.object(power.ar, 'async_get', return_value=NS(async_get_area=self.areas.get)))
+        self.enterContext(patch.object(power.ar, 'async_get', return_value=NS(
+            async_get_area=self.areas.get, async_list_areas=self.areas.values)))
         self.exposed = self.enterContext(patch.object(ee, 'async_should_expose', return_value=True))
 
     async def ask(self, text, device='study', target=None, action='on', tool='echo_power', **args):
@@ -59,7 +63,38 @@ class PowerTest(IsolatedAsyncioTestCase):
         self.assertFalse(failed, (text, result))
         self.call.assert_awaited_once_with(target.split('.')[0], 'turn_' + action,
                                            {'entity_id': target}, blocking=True, context=self.context)
-        self.exposed.assert_called_with(self.hass, 'conversation', target)
+        self.exposed.assert_any_call(self.hass, 'conversation', target)
+
+    async def test_edited_aliases_and_area(self):
+        self.entities[LIVING].aliases.append('Lounge Telly')
+        self.entities[TREE].aliases = ['Festive Lights']
+        self.areas['living_room'].aliases.add('Lounge')
+        await self.ask('Switch on the Lounge Telly', target=LIVING)
+        await self.ask('Turn off the TV in the Lounge', target=LIVING, action='off')
+        await self.ask('Put the festive lights on', target=TREE, tool='echo_lights')
+        await self.ask('Turn on the festive lights', 'studio', TREE)
+        self.runtime.assist_areas.remove('studio')
+        await self.ask('Turn on the festive lights', 'studio')
+        self.entities[TREE].aliases.clear()
+        await self.ask('Put the festive lights on')
+        self.entities[STUDY].aliases.append('Lounge Telly')
+        await self.ask('Turn on the Lounge Telly')
+        self.exposed.return_value = False
+        await self.ask('Turn on the TV')
+
+    def test_preview_is_read_only_and_scoped(self):
+        self.hass.data = {ee.DOMAIN: self.runtime}
+        conn = NS(user=NS(is_admin=True, permissions=NS(check_entity=lambda *args: True)),
+                  send_result=Mock(), send_error=Mock())
+        msg = dict(id=1, device='study', text='Turn on the TV', lookup=False)
+        ee.ws_resolve(self.hass, conn, msg)
+        self.assertEqual(conn.send_result.call_args.args[1]['entity_id'], STUDY)
+        ee.ws_resolve(self.hass, conn, dict(msg, device='living_room'))
+        self.assertEqual(conn.send_result.call_args.args[1]['entity_id'], LIVING)
+        self.runtime.assist_areas.remove('living_room')
+        ee.ws_resolve(self.hass, conn, dict(msg, device='living_room'))
+        conn.send_error.assert_called_once()
+        self.call.assert_not_called()
 
     async def test_room_and_names(self):
         await self.ask('Alexa, turn on the TV.', target=STUDY)

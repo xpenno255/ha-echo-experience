@@ -20,6 +20,7 @@ from homeassistant.util import dt as dt_util
 from .music import resolve_music, library_station
 from .music_fallback import resolve_with_fallback
 from .music_backend import MusicBackend
+from .albums import album_args, resolve_latest
 from .ducking import DuckingManager
 from .core import validate_profiles, route_profile, convert, VIEWS, normalize_timer_name, match_timers, timer_words, spoken_seconds, apply_profile_options, identity, identities, match_identity, satellites, device_ids, runtime_overrides, input_satellites, volume_level, forecast_brief
 from . import frontend, dashboard, native
@@ -31,7 +32,7 @@ from .relay import WakeCue
 from .handoff import WakeHandoff
 from .areas import AreaRouter
 from .core import room_config, lighting_rules
-from . import lighting, power
+from . import assist, lighting, power
 
 DOMAIN='echo_experience'
 EVENT='echo_experience_update'
@@ -40,7 +41,7 @@ RINGING_TTL=3600
 _LOGGER=logging.getLogger(__name__)
 
 async def async_setup(hass, config):
-    for command in (ws_state, ws_subscribe, ws_action):websocket_api.async_register_command(hass,command)
+    for command in (ws_state, ws_subscribe, ws_action, ws_resolve):websocket_api.async_register_command(hass,command)
     return True
 
 def integration_version(hass):
@@ -135,6 +136,7 @@ class Experience:
         self.forecasts={}
         self.locks={}
         self.lighting_rules=lighting_rules(config)
+        self.assist_areas=set(config.get('assist_areas', []))
         self.televisions=config.get('televisions',{})
         self.christmas_light=config.get('christmas_light')
         self.music_players={}
@@ -536,6 +538,9 @@ class Experience:
             return await self.publish(p,'music',{'player':player})
         resolution=None
         if action in ('play','search'):
+            recent=False
+            if p.get('area_id') in self.assist_areas:
+                args,recent=album_args(args,user_said())
             query=args.get('query','').strip()
             if not query:raise ValueError('A track, artist, playlist or station is required')
             data={'entity_id':player,'media_id':query,'enqueue':'replace'}
@@ -560,7 +565,9 @@ class Experience:
                 if not entry:raise ValueError('Music Assistant is not configured for this Echo')
                 backend=MusicBackend(self.hass,entry,p.get('music_resolver_agent'),context,self.music_catalog_cache)
                 async with asyncio.timeout(25):
-                    if p.get('music_resolver_agent'):
+                    if recent:
+                        resolution=await resolve_latest(search,backend,args['artist'],dt_util.now().date())
+                    elif p.get('music_resolver_agent'):
                         resolution=await resolve_with_fallback(search,backend.catalog,backend.advise,query,kind,args.get('artist',''),args.get('album',''),args.get('version',''))
                     else:
                         resolution=await resolve_music(search,query,kind,args.get('artist',''),args.get('album',''),args.get('version',''))
@@ -663,6 +670,36 @@ class Experience:
             raise ValueError('The room lights are unavailable')
         return light.entity_id
 
+    def assist_route(self,p,origin,text,**kwargs):
+        area=self.voice_area(p,origin)
+        if area not in self.assist_areas:
+            raise ValueError('Assist routing is not enabled for this room')
+        return assist.resolve(self,area,text,async_should_expose,**kwargs)
+
+    async def assist_power(self,p,args,context,origin):
+        text=user_said()
+        brightness=args.get('brightness_pct')
+        def resolve():
+            return self.assist_route(p,origin,text,brightness=brightness,requested=args.get('room'))
+        route=resolve()
+        rule=self.lighting_rules[route.area] if route.override else None
+        async with self.locks.setdefault('lights:'+str(route.area),asyncio.Lock()):
+            if context and context.user_id:
+                user=await self.hass.auth.async_get_user(context.user_id)
+                if not user or not user.permissions.check_entity(route.entity,POLICY_CONTROL):
+                    raise ValueError('No permission to control this device')
+                if rule and not user.permissions.check_entity(rule['helper'],POLICY_CONTROL):
+                    raise ValueError('No permission to control the lighting override')
+            if resolve()!=route:raise ValueError('Device changed, please try again')
+            if rule:
+                await lighting.set_override(self.hass,route.area,rule,route.action,context)
+                if resolve()!=route:raise ValueError('Device changed, please try again')
+            service='turn_'+route.action
+            data={'entity_id':route.entity}
+            if brightness and route.action=='on':data['brightness_pct']=brightness
+            await self.hass.services.async_call(route.entity.split('.')[0],service,data,blocking=True,context=context)
+            return {'status':'request_accepted','entity_id':route.entity,'service':service}
+
     async def device_power(self,p,context,origin):
         text=user_said()
         local=self.voice_area(p,origin,require_area=False)
@@ -719,6 +756,8 @@ class Experience:
     async def execute(self,p,action,args,context=None,origin=None):
         if p.get('voice_output') and (self.profile(p['id'])!=p or (origin and origin not in device_ids(p))):
             raise ValueError('Room changed, please try again')
+        if action in ('power','lights') and p.get('area_id') in self.assist_areas:
+            return await self.assist_power(p,args,context,origin)
         if action=='power':return await self.device_power(p,context,origin)
         if action=='lights':return await self.room_lights(p,args,context,origin)
         if action=='weather':return await self.weather(p,args)
@@ -946,7 +985,15 @@ class ExperienceAPI(llm.API):
             ])
             if not p['music_player']:
                 tools=[t for t in tools if t.name!='echo_music']
-            if self.runtime.televisions or self.runtime.christmas_light:
+            trial=p.get('area_id') in self.runtime.assist_areas
+            if trial:
+                for tool in tools:
+                    if tool.name=='echo_music':
+                        tool.description+=' For the latest album by an artist use media_type album, query latest and artist. Preserve release qualifiers.'
+            if trial:
+                tools.append(ActionTool(self.runtime,p,'echo_power',
+                    'Use for on/off requests by Assist name or alias for any TV or light. No arguments. Never for questions.',{}))
+            elif self.runtime.televisions or self.runtime.christmas_light:
                 tools.append(ActionTool(self.runtime,p,'echo_power',
                     'Turn a TV or Christmas lights (Xmas lights, Christmas tree lights, Xmas tree lights) on or off. '
                     'Use for local and named TVs. The spoken request supplies the action and target. No arguments. Never for questions.',{}))
@@ -957,6 +1004,7 @@ class ExperienceAPI(llm.API):
                     rooms=list(self.runtime.lighting_rules)
                     schema[vol.Optional('room')]=vol.In(rooms)
                     description+=' For an explicitly named room in this list use its room ID: '+', '.join(rooms)+'.'
+                if trial:description+=' Includes individual exposed light names and area aliases. Omit room for an alias.'
                 tools.append(ActionTool(self.runtime,p,'echo_lights',description,schema))
             if not p.get('screenless'):
                 tools.append(ActionTool(self.runtime,p,'echo_show','Open a view on THIS Echo when asked to show the home screen, timers, music, weather, guides or home controls.',{vol.Required('view'):vol.In(VIEWS)}))
@@ -971,6 +1019,22 @@ def access(hass,connection,slug,policy):
     if any(not permitted(i['satellite'],policy) for i in p.get('listeners',())):raise ValueError('Access denied')
     if p.get('listeners') and not p.get('display_only') and not permitted(p['satellite'],policy):raise ValueError('Access denied')
     return runtime,p
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required('type'):'echo_experience/resolve',vol.Required('device'):str,
+    vol.Required('text'):vol.All(str,vol.Length(min=1,max=300)),vol.Optional('lookup',default=False):bool})
+@callback
+def ws_resolve(hass,connection,msg):
+    """Preview a name or power command without executing services or writing state."""
+    try:
+        runtime,p=access(hass,connection,msg['device'],POLICY_READ)
+        origin=next(iter(device_ids(p)),None)
+        route=runtime.assist_route(p,origin,msg['text'],lookup=msg['lookup'])
+        if not connection.user.permissions.check_entity(route.entity,POLICY_READ):
+            raise ValueError('Access denied')
+        connection.send_result(msg['id'],{'entity_id':route.entity,'area':route.area,'action':route.action,
+            'matched_by':route.via,'override':route.override})
+    except ValueError as err:connection.send_error(msg['id'],'echo_error',str(err))
 
 @websocket_api.websocket_command({vol.Required('type'):'echo_experience/state',vol.Required('device'):str,vol.Optional('forecast',default=False):bool})
 @websocket_api.async_response

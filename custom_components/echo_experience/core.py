@@ -83,6 +83,9 @@ def lighting_rules(config):
 
 def validate_profiles(config):
     lighting_rules(config)
+    areas = config.get('assist_areas', [])
+    if not isinstance(areas, list) or not all(isinstance(a, str) and re.fullmatch(r'[a-z0-9_]+', a) for a in areas):
+        raise ValueError('Invalid Assist trial areas')
     televisions = config.get('televisions', {})
     if not isinstance(televisions, dict):
         raise ValueError('Invalid televisions')

@@ -137,6 +137,18 @@ After the initial install, Home Assistant registry changes refresh discovered pr
 
 **Upgrade from the Study trial.** The 0.13.4 live profile pins the Study speaker and generates two unused Study views. Install the new integration and replace that trial profile with the top-level `area_routing` settings in `profiles.json` together. Keeping the explicit Study profile would override discovery. Preserve any later Kitchen edits. Restart Core when idle, then reload the Show's browser. Verify the Kitchen views and relay before adding rooms. Changes to `agent.json` are applied separately in Echo Home.
 
+## Assist names and albums (0.17.0)
+
+`assist_areas` opts in the **listening** area. The supplied profiles enable the Study, Living Room, Studio, Bedroom and Kitchen. Keep the area IDs in the Echo Home prompt in sync with this list. On 0.17.0, reload Echo Experience after editing profiles and update the prompt separately. Changes to exposed entity or area names and aliases are read on the next request. Only TVs and lights accept power commands through this resolver. A configured room group keeps its motion override even by alias. Individual lights and the Kitchen group have no override.
+
+An administrator can preview a power command over Home Assistant's authenticated WebSocket. Use the profile slug for the listening room. With `lookup: true`, supply a bare name to check any exposed registry entity with a state. This inspects the route only. It never changes a helper, calls a service or checks whether a physical device responds.
+
+```json
+{"id": 1, "type": "echo_experience/resolve", "device": "dot_<device_id>", "text": "Turn off the lights"}
+```
+
+Try "Play the latest album by Royal Blood" or "Play Royal Blood's most recent album". The resolver compares dated, available studio albums returned by Music Assistant, skipping singles, EPs, special editions and future dates. A missing artist or unresolved date tie leaves playback alone. The catalogue is cached for up to five minutes. The existing music WebSocket action with `action: search`, `media_type: album`, `artist` and `query: latest` previews the selection without playing it.
+
 ## TV power and Christmas lights (0.16.1)
 
 `profiles.json` lists native TV media players in `televisions`, with additional spoken names for each one. Assign each TV to its Home Assistant area, expose it to Assist and verify that it supports both turn-on and turn-off actions. Use the matching Echo Home prompt in `agent.json`.

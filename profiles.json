@@ -64,6 +64,7 @@
       }
     }
   ],
+  "assist_areas": ["study", "living_room", "studio", "bedroom", "kitchen"],
   "televisions": {
     "media_player.study_tv": ["Samsung TV", "Samsung", "Frame TV", "The Frame"],
     "media_player.lg_webos_smart_tv": ["LG TV", "LG", "LG Smart TV", "LG webOS TV", "LG OLED TV"]

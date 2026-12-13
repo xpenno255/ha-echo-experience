@@ -1,5 +1,11 @@
 # Changes
 
+## 0.17.0 - Assist names and album selection
+
+- Use live Assist names, entity aliases and area aliases for TV and light commands from rooms in `assist_areas`. Keep configured names and motion overrides. Preview names and commands with the admin-only `echo_experience/resolve` WebSocket command.
+- Recover misplaced album titles and resolve the latest studio album by artist using Music Assistant release metadata. Uncertain results leave the queue alone.
+- The supplied profiles and Echo Home prompt enable the Study, Living Room, Studio, Bedroom and Kitchen. To expand an existing 0.17.0 installation, update the profiles, reload Echo Experience and apply the matching prompt. First-time upgrades from 0.16.1 also require a Core restart to load the new code.
+
 ## 0.16.1 - Conversational power requests
 
 - TV and Christmas light commands now accept "I'd like to", "can we", "let's", "would you mind" and "put the lights on" phrasing. The complete target still has to match one device.

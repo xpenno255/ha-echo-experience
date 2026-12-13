@@ -27,7 +27,7 @@ class LightingTest(IsolatedAsyncioTestCase):
             satellite = 'assist_satellite.' + device
             config['devices'].append(dict(id=device, screenless=True, device_id=device,
                 area_id=area, satellite=satellite, weather='weather.home', music_player=None))
-            self.entities[satellite] = NS(device_id=device, area_id=area, domain='assist_satellite')
+            self.entities[satellite] = NS(device_id=device, area_id=area, domain='assist_satellite', disabled_by=None)
         self.runtime = ee.Experience(self.hass, ee.room_config(config, {}))
         self.runtime.lighting_rules['study']['settle_seconds'] = 0
         for entity, area in [('light.study', 'study'), ('light.studio_lights', 'studio'), (self.helper, None),
@@ -40,13 +40,13 @@ class LightingTest(IsolatedAsyncioTestCase):
         self.enterContext(patch.object(ee.er, 'async_get', return_value=registry))
         self.enterContext(patch.object(ee.er, 'async_get_effective_area_id', side_effect=lambda h, e: e.area_id))
         self.exposed = self.enterContext(patch.object(ee, 'async_should_expose', return_value=True))
-        areas = [NS(id=a, name=a.replace('_', ' ').title())
+        areas = [NS(id=a, aliases=set(), name=a.replace('_', ' ').title())
                  for a in ('study', 'studio', 'kitchen', 'living_room', 'bedroom', 'hall')]
         self.enterContext(patch.object(lighting.ar, 'async_get', return_value=NS(async_list_areas=lambda: areas)))
 
     def add(self, entity, area):
         self.entities[entity] = NS(entity_id=entity, area_id=area, disabled_by=None,
-                                   domain=entity.split('.')[0], platform='group')
+                                   domain=entity.split('.')[0], platform='group', aliases=[])
         self.states[entity] = NS(state='off', attributes={})
 
     async def service(self, domain, service, data, *, blocking, context):
@@ -77,6 +77,21 @@ class LightingTest(IsolatedAsyncioTestCase):
             ('light.study', 'turn_off', None), (self.helper, 'turn_off', None), ('light.study', 'turn_on', 50)])
         self.assertEqual(self.states[self.helper].state, 'off')
         self.assertEqual(self.states['light.study'].state, 'on')
+
+    async def test_exposed_alias_and_individual_light(self):
+        self.entities['light.study'].aliases = ['Office Lights']
+        await self.ask('off', 'Turn off Office Lights')
+        self.assertEqual(self.states[self.helper].state, 'on')
+        self.add('light.desk', 'study')
+        self.entities['light.desk'].aliases = ['Reading Lamp']
+        self.calls.clear()
+        await self.ask('on', 'Turn on the reading lamp')
+        self.assertEqual(self.calls, [('light.desk', 'turn_on', None)])
+        self.assertEqual(self.states[self.helper].state, 'on')
+        self.entities['light.desk'].aliases = ['Office Lights']
+        await self.ask('on', 'Turn on office lights', error=True)
+        await self.ask('off', "Don't turn the lights off", error=True)
+        self.assertEqual(len(self.calls), 1)
 
     async def test_named_room_requires_utterance_and_uses_target_helper(self):
         await self.ask('off', 'Turn the Study lights off', 'other', room='study')

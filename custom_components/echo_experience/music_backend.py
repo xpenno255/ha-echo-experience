@@ -14,6 +14,8 @@ class MusicBackend:
 
     async def catalog(self, kind, artist_uri=None):
         cache_key = (self.entry_id, kind, artist_uri)
+        if kind == 'releases':
+            cache_key += (getattr(self.context, 'user_id', None),)
         cached = self.cache.get(cache_key)
         if cached and time.monotonic() - cached[0] < 300:
             return cached[1]
@@ -23,6 +25,13 @@ class MusicBackend:
                 client = get_music_assistant_client(self.hass, self.entry_id)
                 if kind == 'artist':
                     result = await client.music.get_library_artists(limit=1000)
+                elif kind == 'releases':
+                    from homeassistant.components.music_assistant import helpers
+                    options = {}
+                    if hasattr(helpers, 'user_from_context'):
+                        options['user'] = helpers.user_from_context(self.context)
+                    artist = await client.music.get_item_by_uri(artist_uri, **options)
+                    result = await client.music.get_artist_albums(artist.item_id, artist.provider, **options)
                 else:
                     artist = await client.music.get_item_by_uri(artist_uri)
                     method = client.music.get_artist_albums if kind == 'album' else client.music.get_artist_tracks

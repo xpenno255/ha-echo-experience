@@ -331,6 +331,23 @@ class DiscoveryTest(IsolatedAsyncioTestCase):
                 room_config({'devices':[{'id':'study','area_id':'study','display_only':True,
                                          'voice_output':output,'weather':'weather.home'}]}, {})
 
+    def test_echo_home_prompt_follows_enabled_areas_and_display_mapping(self):
+        from jinja2 import Environment
+        config = json.loads((ROOT / 'profiles.json').read_text())
+        prompt = json.loads((ROOT / 'agent.json').read_text())['prompt']
+        template = Environment().from_string(prompt[prompt.index('{% set here'):prompt.index('Answer in everyday English')])
+        rooms = {f'dot_{area}': area for area in config['assist_areas']}
+        displays = {'show': 'kitchen', 'native': 'kitchen'}
+        for origin in [*rooms, *displays, 'spare', None]:
+            with self.subTest(origin=origin):
+                result = template.render(current_device_id=origin, area_id=rooms.get, area_name=rooms.get,
+                                         state_attr=lambda e, k: displays, exposed_entities=[],
+                                         integration_entities=lambda domain: [])
+                enabled = (rooms.get(origin) or displays.get(origin)) in config['assist_areas']
+                self.assertEqual('For any TV or light power' in result, enabled)
+                self.assertEqual('For the latest, newest' in result, enabled)
+                self.assertEqual('For TV power' in result, not enabled)
+
     async def test_two_kiosks_use_their_own_relay_light_timer_and_prompt_area(self):
         from jinja2 import Environment
         from custom_components.echo_experience.conversation import EchoRelayAgent
