@@ -9,6 +9,7 @@ from datetime import timedelta
 from pathlib import Path
 import voluptuous as vol
 from homeassistant.components import websocket_api
+from homeassistant.components.homeassistant.exposed_entities import async_should_expose
 from homeassistant.components.intent.const import TIMER_DATA
 from homeassistant.core import callback, SupportsResponse
 from homeassistant.exceptions import Unauthorized
@@ -28,6 +29,8 @@ from .timer_journal import TimerJournal
 from .timer_bridge import Timers, settle
 from .relay import WakeCue
 from .handoff import WakeHandoff
+from .areas import AreaRouter
+from .core import room_config
 
 DOMAIN='echo_experience'
 EVENT='echo_experience_update'
@@ -44,13 +47,15 @@ def integration_version(hass):
 
 async def async_setup_entry(hass, entry):
     def read():
-        return validate_profiles(json.loads(Path(hass.config.path('echo_experience.json')).read_text()))
+        return room_config(json.loads(Path(hass.config.path('echo_experience.json')).read_text()),entry.options)
     config=await hass.async_add_executor_job(read)
     apply_profile_options(config['devices'],entry.options)
     runtime=Experience(hass,config)
     runtime.overrides=runtime_overrides(entry.options)
     # Native Kiosk Satellite identities come from the profile or the Kiosk ESPHome device; never fatal.
     native.derive_identities(hass,runtime.profiles)
+    if config.get('area_routing'):
+        AreaRouter(runtime,config['area_routing']).start(entry)
     hass.data[DOMAIN]=runtime
     version=await hass.async_add_executor_job(integration_version,hass)
     # The card, its resource, the dashboard and the stop route ship with the integration. A failure in one is a
@@ -136,6 +141,7 @@ class Experience:
         self.screen_hold=None
         self.timer_journal=None
         self.stop_route=None
+        self.wake_cue=None
         self.wake_handoff=None
         # Profile id -> when a wake word on an input satellite ended the answer this Echo was speaking.
         self.hushed={}
@@ -162,7 +168,8 @@ class Experience:
     def profile_for_input(self,device_id,satellite_id=None):
         """The Echo a relay input satellite feeds, by its explicit input_satellites entry only (not the ducking list)."""
         if not device_id and not satellite_id:return None
-        matches=[p for p in self.profiles if any(s==satellite_id or (device_id and self.device_of(s)==device_id) for s in input_satellites(p))]
+        matches=[p for p in self.profiles if any((not satellite_id or s==satellite_id) and
+                 (not device_id or self.device_of(s)==device_id) for s in input_satellites(p))]
         return matches[0] if len(matches)==1 else None
 
     def forget(self,p,timer_ids):
@@ -202,6 +209,16 @@ class Experience:
 
     def timer_identity(self,p,origin=None):
         """Where a new timer lives: a pinned runtime, else the asking satellite, else the active identity."""
+        if p.get('voice_output')=='listener':
+            if origin:
+                found=match_identity(p,device_id=origin)
+                if not found:raise ValueError('This assistant is no longer in this room')
+                if found['runtime']=='satellite':return found
+            elif p.get('listeners'):
+                if len(p['listeners'])!=1:raise ValueError('Choose which assistant should ring')
+                return p['listeners'][0]
+            else:
+                raise ValueError('No assistant in this room')
         if native.mode(p,self.overrides)=='auto' and origin:
             found=match_identity(p,device_id=origin)
             if found:return found
@@ -217,11 +234,20 @@ class Experience:
                 'music_player':self.music_players.get(p['id'],p['music_player']),
                 'forecast':self.forecasts.get(p['weather']),'runtime':self.runtime_info(p)}
 
+    def refresh_display(self,p):
+        self.hass.bus.async_fire(EVENT,{'device':p['id'],'refresh':True})
+
     async def publish(self,p,view,payload=None,wake=True):
+        if p.get('area_id') and self.profile(p['id'])!=p:raise ValueError('Room changed, please try again')
         result={'view':view,'payload':payload or {},'timestamp':time.time()}
         self.results[p['id']]=result
         # Store first so a new/reloaded dashboard can recover the requested view.
-        self.hass.bus.async_fire(EVENT,{'device':p['id'],'result':result})
+        event={'device':p['id'],'result':result}
+        if view=='timers' and p.get('listeners'):
+            event.update(timers=self.timers(p),ringing=self.ringing_timers(p))
+            if self.screen_hold:self.screen_hold.schedule(p)
+            if self.timer_journal:self.timer_journal.schedule()
+        self.hass.bus.async_fire(EVENT,event)
         if wake:
             for key in ('kiosk_now_playing','kiosk_screensaver'):
                 eid=p.get(key)
@@ -237,7 +263,7 @@ class Experience:
     @callback
     def timer_event(self,event):
         p=route_profile(self.profiles,satellite=event.data.get('entity_id'))
-        if p:
+        if p and identity(p,'dashboard') and p['satellite']==event.data.get('entity_id'):
             data=event.data
             if data.get('event_type')=='finished' and data.get('timer_id'):
                 self.ringing.setdefault(p['id'],{})[data['timer_id']]={'id':data['timer_id'],'name':data.get('name') or 'Timer','total_seconds':data.get('total_seconds'),'finished_at':time.time(),'runtime':'dashboard'}
@@ -364,6 +390,7 @@ class Experience:
     @callback
     def show_reply(self,p,question,speech,tool_names):
         """Add a turn's spoken answer to the display (browser chat event or native conversation turn)."""
+        if self.profile(p['id'])!=p:return
         names={(n or '').split('__')[-1] for n in tool_names}
         recent=self.results.get(p['id'])
         if recent and time.time()-recent['timestamp']<90 and names.intersection({'query_home_documents','echo_guide','echo_convert','echo_weather','echo_music','echo_show','echo_timer'}):
@@ -412,6 +439,7 @@ class Experience:
                 **forecast_brief(chosen,daily=period=='week'),'note':'Summarise only the requested period. An empty rain_mm is unknown, not zero.'}
 
     def speaker(self,p,args):
+        if not p['music_player']:raise ValueError('No unambiguous speaker for this room')
         requested=args.get('speaker')
         if requested:
             match=[x['entity_id'] for x in p['speakers'] if requested.casefold() in (x['entity_id'].casefold(),x['name'].casefold())]
@@ -422,6 +450,7 @@ class Experience:
     def playback_target(self,p):
         """The entity actually carrying this Echo's music: the selected player when it is active, else a playing
         native member's group coordinator (Sonos app, Spotify Connect, AirPlay). The card applies the same rule."""
+        if not p['music_player']:return None
         selected=self.speaker(p,{})
         def state(e):return getattr(self.hass.states.get(e),'state',None)
         for wanted in ('playing','paused'):
@@ -429,7 +458,7 @@ class Experience:
             for e in p.get('native_players',[]):
                 if state(e)!=wanted:continue
                 members=(getattr(self.hass.states.get(e),'attributes',None) or {}).get('group_members') or []
-                return members[0] if members and state(members[0])==wanted else e
+                return members[0] if members and members[0] in p['native_players'] and state(members[0])==wanted else e
         return selected
 
     def volume_players(self,p,speaker=None):
@@ -446,6 +475,7 @@ class Experience:
         return [selected]
 
     def music_playing(self,p):
+        if not p['music_player']:return False
         return any(getattr(self.hass.states.get(e),'state',None) in PLAYING for e in [*self.volume_players(p),self.playback_target(p)])
 
     async def step_volume(self,p,direction,speaker=None,context=None):
@@ -454,6 +484,7 @@ class Experience:
         A speaker ducked for the voice turn making this request reads a tenth of its level, so the step goes on
         the level it will return to; ducking then brings it back there. status is at_limit when every speaker
         was already as loud or as quiet as it goes."""
+        self.check_room_speakers(p)
         delta=direction*p['volume_step']
         players=[e for e in self.volume_players(p,speaker) if volume_level(self.hass.states.get(e)) is not None]
         if not players:raise ValueError('That speaker is unavailable')
@@ -472,7 +503,19 @@ class Experience:
             changed=changed or level!=before
         return {'status':'completed' if changed else 'at_limit','direction':'up' if direction>0 else 'down','playing':playing}
 
+    def check_room_speakers(self,p):
+        if (p.get('screenless') or p.get('voice_output')) and self.profile(p['id'])!=p:
+            raise ValueError('Room changed, please try again')
+        if not (p.get('screenless') or p.get('auto_music')):return
+        # Sonos can forward a transport command on a member to the whole group.
+        allowed={*p['native_players'],*(speaker['entity_id'] for speaker in p['speakers'])}
+        for player in allowed:
+            attrs=getattr(self.hass.states.get(player),'attributes',None) or {}
+            if set(attrs.get('group_members') or [])-allowed:
+                raise ValueError('This speaker is grouped with another room')
+
     async def music(self,p,args,context=None):
+        self.check_room_speakers(p)
         player=self.speaker(p,args)
         action=args.get('action','play')
         if action in ('volume_up','volume_down'):
@@ -538,6 +581,7 @@ class Experience:
                     resolution={'status':'matched','match':station,'media_type':'radio'}
                     data={'entity_id':player,'media_id':station['uri'],'enqueue':'replace','media_type':'radio'}
             domain,service='music_assistant','play_media'
+            self.check_room_speakers(p)
             # Every play sets the queue's shuffle explicitly so an earlier shuffle never scrambles an album:
             # artists shuffle unless told otherwise, everything else plays in order.
             if kind not in ('radio','podcast'):await self.set_shuffle(player,args.get('shuffle',kind=='artist'),context)
@@ -556,7 +600,9 @@ class Experience:
             # A pause or stop asked for here is meant: the stop route must not undo it as an outside pause.
             if action in ('pause','stop') and self.stop_route:self.stop_route.release(p['id'])
             domain,data='media_player',{'entity_id':target}
+        self.check_room_speakers(p)
         await self.hass.services.async_call(domain,service,data,blocking=True,context=context)
+        if (p.get('screenless') or p.get('area_id')) and self.profile(p['id'])!=p:raise ValueError('Room changed during playback')
         self.music_players[p['id']]=player
         await self.publish(p,'music',{'player':player})
         state=self.hass.states.get(target)
@@ -577,7 +623,50 @@ class Experience:
             # Playback still goes ahead; the result reports the queue's real shuffle state.
             _LOGGER.warning('Could not set shuffle on %s',entity_id,exc_info=True)
 
+    async def room_lights(self,p,args,context,origin):
+        """The room comes from the asking satellite. The model cannot supply an entity or area."""
+        ident=match_identity(p,device_id=origin)
+        if not ident or self.profile(p['id'])!=p:
+            raise ValueError('No room light for this satellite')
+        registry=er.async_get(self.hass)
+        satellite=registry.async_get(ident['satellite'])
+        if not satellite or satellite.device_id!=origin:
+            raise ValueError('Check the room light and satellite in Home Assistant')
+        area=er.async_get_effective_area_id(self.hass,satellite)
+        if p.get('voice_output'):
+            if area and area!=p['area_id']:raise ValueError('This satellite is assigned to another room')
+            area=p['area_id']
+        if not area:raise ValueError('Assign this satellite to a room')
+        if p.get('room_light'):
+            light=registry.async_get(p['room_light'])
+        else:
+            matches=[e for e in registry.entities.values() if e.domain=='light' and not e.disabled_by
+                     and er.async_get_effective_area_id(self.hass,e)==area and async_should_expose(self.hass,'conversation',e.entity_id)]
+            groups=[e for e in matches if e.platform=='group']
+            if groups:matches=groups
+            if len(matches)!=1:raise ValueError('Name the light to control in this room')
+            light=matches[0]
+        if not light or area!=er.async_get_effective_area_id(self.hass,light):
+            raise ValueError('The satellite and light must be in the same area')
+        if not async_should_expose(self.hass,'conversation',light.entity_id):
+            raise ValueError('This light is not exposed to Assist')
+        if context and context.user_id:
+            user=await self.hass.auth.async_get_user(context.user_id)
+            if not user or not user.permissions.check_entity(light.entity_id,POLICY_CONTROL):
+                raise ValueError('No permission to control this light')
+        state=self.hass.states.get(light.entity_id)
+        if not state or state.state in ('unknown','unavailable'):
+            raise ValueError('The room lights are unavailable')
+        data={'entity_id':light.entity_id}
+        service={'on':'turn_on','off':'turn_off'}[args['action']]
+        if 'brightness_pct' in args and service=='turn_on':data['brightness_pct']=args['brightness_pct']
+        await self.hass.services.async_call('light',service,data,blocking=True,context=context)
+        return {'status':'request_accepted','entity_id':light.entity_id,'service':service}
+
     async def execute(self,p,action,args,context=None,origin=None):
+        if p.get('voice_output') and (self.profile(p['id'])!=p or (origin and origin not in device_ids(p))):
+            raise ValueError('Room changed, please try again')
+        if action=='lights':return await self.room_lights(p,args,context,origin)
         if action=='weather':return await self.weather(p,args)
         if action=='music':return await self.music(p,args,context)
         if action=='convert':
@@ -585,6 +674,7 @@ class Experience:
             await self.publish(p,'answer',result)
             return result
         if action=='show':
+            if p.get('screenless'):raise ValueError('This satellite has no screen')
             if args.get('view') not in VIEWS:raise ValueError('Unknown view')
             return await self.publish(p,args['view'])
         if action=='timer':
@@ -608,8 +698,12 @@ class Experience:
                 name=normalize_timer_name(args.get('name'))
                 # The model sends "None" or "null" as text for a timer without a name.
                 name=('Timer' if name in ('','none','null') else name)[:80]
+                if not origin and args.get('listener'):
+                    if not any(i['device_id']==args['listener'] for i in p.get('listeners',())):
+                        raise ValueError('Choose an assistant in this room')
+                    origin=args['listener']
                 target=self.timer_identity(p,origin)
-                if target['runtime']=='native':
+                if target['runtime'] in ('native','satellite'):
                     await settle(native.start_timer(self.hass,manager,target['device_id'],hours,minutes,secs,name))
                 else:
                     await self.hass.services.async_call('voice_satellite','start_timer',{'entity_id':target['satellite'],'name':name,'hours':hours,'minutes':minutes,'seconds':secs},blocking=True,context=context)
@@ -779,7 +873,7 @@ class ExperienceAPI(llm.API):
         self.runtime=runtime
     async def async_get_api_instance(self,context):
         p=route_profile(self.runtime.profiles,device_id=context.device_id)
-        if p and self.runtime.turns is not None:
+        if p and not p.get('screenless') and self.runtime.turns is not None:
             # Native turns are not described by any Voice Satellite chat event: follow this conversation's chat log.
             try:self.runtime.turns.track(p,match_identity(p,device_id=context.device_id))
             except Exception:_LOGGER.exception('Echo Experience could not follow this conversation')
@@ -795,14 +889,25 @@ class ExperienceAPI(llm.API):
                 ActionTool(self.runtime,p,'echo_weather','Get the local forecast and display it on THIS Echo. Use for weather and rain questions. Choose today, tomorrow, next_hours (12 hours), or week.',{vol.Optional('period',default='today'):vol.In(['today','tomorrow','next_hours','week'])}),
                 ActionTool(self.runtime,p,'echo_convert','Calculate a unit conversion exactly and display the result. Arguments: value (the number to convert), from_unit and to_unit. Use for temperatures, weights, volumes and length/distance (millimetres, centimetres, metres, kilometres, inches, feet, yards, miles). Both singular and plural unit names are accepted. Plain cups, pints and fluid ounces are taken as metric cup, UK pint and UK fl oz unless a standard is stated; the note in the result says which, so say it. Never assume ingredient density.',{vol.Required('value'):vol.Coerce(float),vol.Required('from_unit'):str,vol.Required('to_unit'):str},aliases={'amount':'value'}),
                 ActionTool(self.runtime,p,'echo_music','Play music/radio or control playback on this Echo. Default is its selected music speaker. Optional speaker must be one of: '+speakers+'. Always set media_type for play/search: track for a song, album for an album, artist only when query is the band/artist name. The artist field is a separate filter; naming a performer does not make a song an artist request. Put only the title in query and the performer in artist. For album requests use query for the album title and omit the album field; album is only a filter for a track. Only set version if the user explicitly requests one. Standard studio releases are preferred automatically; do not ask about remasters or editions before calling this tool. Search resolves a title without playing. Play resolves tracks/artists/albums before queuing. "Play songs by X", "play some X", "play music by X" and "shuffle X" are artist requests: media_type artist, query X. Every play sets shuffle: artists shuffle by default, songs/albums play in order; pass shuffle true or false only when the user says so (e.g. "shuffle the album Y" is play, album, shuffle true). For "shuffle this", "shuffle on" or "stop shuffling" use action shuffle with shuffle true/false; it applies to what is playing now. Report shuffle only from the returned shuffle field. Pause/resume/next/previous/stop/shuffle act on whatever is currently playing on this Echo speaker, including music started from the Sonos app. If status is needs_clarification or not_found, ask a short question using the result; nothing has played. Never guess a URI. For louder or quieter with no number said ("turn it up", "turn the music down", "louder", "a bit quieter") use action volume_up or volume_down with no volume: each call moves one step. Use action volume, 0–100, only when the user says a number.',{vol.Required('action'):vol.In(['play','search','pause','resume','next','previous','stop','volume','volume_up','volume_down','shuffle']),vol.Optional('shuffle'):bool,vol.Optional('query'):str,vol.Optional('media_type'):vol.In(['track','artist','album','playlist','radio','podcast']),vol.Optional('artist'):str,vol.Optional('album'):str,vol.Optional('version'):str,vol.Optional('speaker'):str,vol.Optional('volume'):vol.All(vol.Coerce(float),vol.Range(min=0,max=100))}),
-                ActionTool(self.runtime,p,'echo_show','Open a view on THIS Echo when asked to show the home screen, timers, music, weather, guides or home controls.',{vol.Required('view'):vol.In(VIEWS)})])
+            ])
+            if not p['music_player']:
+                tools=[t for t in tools if t.name!='echo_music']
+            if p.get('screenless') or p.get('room_light') or p.get('voice_output'):
+                tools.append(ActionTool(self.runtime,p,'echo_lights',
+                    'Control the lights here when no room is named. Use for lights on, lights off or brightness in this room only. Never use for a question or another room.',
+                    {vol.Required('action'):vol.In(['on','off']),vol.Optional('brightness_pct'):vol.All(vol.Coerce(int),vol.Range(min=1,max=100))}))
+            if not p.get('screenless'):
+                tools.append(ActionTool(self.runtime,p,'echo_show','Open a view on THIS Echo when asked to show the home screen, timers, music, weather, guides or home controls.',{vol.Required('view'):vol.In(VIEWS)}))
         return llm.APIInstance(api=self,api_prompt='Use Echo tools for this satellite\'s weather, music and conversions. Use echo_timer for timers and native Assist intents for home commands. A finished timer whose alarm is sounding is listed under ringing, not timers: for stop, dismiss, silence or cancel while it rings use echo_timer operation cancel or dismiss (naming it if given) and confirm only when the result status is dismissed. Use echo_guide for appliance instructions. Never substitute guessed manual instructions or forecast data.',llm_context=context,tools=tools)
 
 def access(hass,connection,slug,policy):
     runtime=hass.data.get(DOMAIN)
     p=runtime.profile(slug) if runtime else None
     if not p:raise ValueError('Unknown Echo profile')
-    if not any(connection.user.permissions.check_entity(s,policy) for s in satellites(p)):raise ValueError('Access denied')
+    permitted=connection.user.permissions.check_entity
+    if not satellites(p) or not any(permitted(s,policy) for s in satellites(p)):raise ValueError('Access denied')
+    if any(not permitted(i['satellite'],policy) for i in p.get('listeners',())):raise ValueError('Access denied')
+    if p.get('listeners') and not p.get('display_only') and not permitted(p['satellite'],policy):raise ValueError('Access denied')
     return runtime,p
 
 @websocket_api.websocket_command({vol.Required('type'):'echo_experience/state',vol.Required('device'):str,vol.Optional('forecast',default=False):bool})
@@ -811,6 +916,7 @@ async def ws_state(hass,connection,msg):
     try:
         runtime,p=access(hass,connection,msg['device'],POLICY_READ)
         if msg['forecast']:await runtime.forecast(p)
+        runtime,p=access(hass,connection,msg['device'],POLICY_READ)
         connection.send_result(msg['id'],runtime.snapshot(p))
     except Exception as err:connection.send_error(msg['id'],'echo_error',str(err))
 
@@ -822,7 +928,12 @@ async def ws_subscribe(hass,connection,msg):
         connection.send_error(msg['id'],'echo_error',str(err));return
     @callback
     def event(ev):
-        if ev.data.get('device')==p['id']:connection.send_event(msg['id'],dict(ev.data))
+        if ev.data.get('device')!=p['id']:return
+        try:access(hass,connection,p['id'],POLICY_READ)
+        except ValueError:
+            connection.send_event(msg['id'],{'device':p['id'],'revoked':True})
+            return
+        connection.send_event(msg['id'],dict(ev.data))
     connection.subscriptions[msg['id']]=hass.bus.async_listen(EVENT,event)
     connection.send_result(msg['id'])
 

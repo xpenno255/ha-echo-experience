@@ -16,7 +16,7 @@ from homeassistant.core import callback
 from homeassistant.helpers.event import async_track_state_change_event
 
 from . import native
-from .core import identity, input_satellites
+from .core import identity, input_satellites, match_identity, route_profile
 from .stop_route import COMMANDS, STOP_LEAD, normalise, stop_kind
 from .core import NUMBER_ONES, NUMBER_TENS, TIMER_UNITS
 
@@ -182,7 +182,24 @@ class Relay:
         return ConversationResult(response=response, conversation_id=user_input.conversation_id, continue_conversation=False)
 
     async def process(self, user_input):
-        p = self.runtime.profile_for_input(user_input.device_id, getattr(user_input, 'satellite_id', None))
+        satellite = getattr(user_input, 'satellite_id', None)
+        p = self.runtime.profile_for_input(user_input.device_id, satellite)
+        if p is None and user_input.device_id:
+            # Keep the same Relay pipeline when a room changes its voice output or loses its screen.
+            direct = route_profile(self.runtime.profiles, device_id=user_input.device_id)
+            ident = match_identity(direct, device_id=user_input.device_id) if direct else None
+            if ident and ident['runtime'] == 'satellite' and (not satellite or ident['satellite'] == satellite):
+                text = strip_wake_word(user_input.text, direct['relay']['wake_words'])
+                if not normalise(text):
+                    return self.reply(user_input)
+                if looks_like_hint_list(text):
+                    return self.reply(user_input, REPLY_NOT_HEARD)
+                route = self.runtime.stop_route
+                if route and (stop_kind(text) in ('plain', 'music') or normalise(text) in STOP_PHRASES):
+                    speech = await route.handle(user_input, None, text=text)
+                    if speech is not None:
+                        return self.reply(user_input, speech)
+                return await self.delegate(user_input, text, 'conversation.echo_home')
         if p is None:
             native.warn_once('relay_unknown', 'Echo Experience relay: device %s is not in any profile input_satellites', user_input.device_id)
             return self.reply(user_input, "This device isn't set up to relay to an Echo.")
@@ -231,10 +248,13 @@ class Relay:
                 return self.reply(user_input)
             return self.reply(user_input, REPLY_UNREACHABLE.format(name=p['name']))
         native.warn_once('relay_fallback_' + p['id'], 'Echo Experience relay: %s is unavailable; answering on the input satellite with %s', p['id'], relay['fallback_agent'])
+        return await self.delegate(user_input, text, relay['fallback_agent'])
+
+    async def delegate(self, user_input, text, agent):
         from homeassistant.components import conversation
         return await conversation.async_converse(
             self.hass, text, user_input.conversation_id, user_input.context, language=user_input.language,
-            agent_id=relay['fallback_agent'], device_id=user_input.device_id, satellite_id=getattr(user_input, 'satellite_id', None),
+            agent_id=agent, device_id=user_input.device_id, satellite_id=getattr(user_input, 'satellite_id', None),
             extra_system_prompt=getattr(user_input, 'extra_system_prompt', None))
 
     async def step_volume(self, p, direction, text, user_input):
@@ -302,8 +322,16 @@ class WakeCue:
     def __init__(self, hass, runtime):
         self.hass, self.runtime = hass, runtime
         self.unsubscribe = None
-        self.inputs = {s: p for p in runtime.profiles for s in input_satellites(p)}
+        self.configure()
+
+    def configure(self):
+        self.inputs = {s: p for p in self.runtime.profiles for s in input_satellites(p)}
         self.owners = {s: p for s, p in self.inputs.items() if p['relay']['wake_cue']}
+
+    def refresh(self):
+        self.stop()
+        self.configure()
+        self.start()
 
     def start(self):
         if self.inputs:

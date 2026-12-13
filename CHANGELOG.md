@@ -1,5 +1,12 @@
 # Changes
 
+## 0.14.0 - Room assistants and optional shared displays
+
+- Optional `area_routing` discovers hassmic Echo Dot 5 satellites and follows Home Assistant area changes. Add other Assist satellites to `assistants`. Each room can have one shared display, with the Kitchen Show keeping its original paths and Sonos group.
+- Configure tablet areas and choose whether a Kiosk screen or the listening assistant speaks and rings. Use Echo Relay with TTS for switchable audio. Shared timer views retain device ownership and offer a destination picker for touch timers.
+- Standalone Dots use local Assist speech and timers without dashboard views. Music uses the room's Sonos through Music Assistant or the Dot's matching Sendspin player. Room lights require Assist exposure, a matching area and permission.
+- Install the Python changes and matching profile configuration together. Restart Core when idle and refresh dashboard browsers. Update the Echo Home prompt separately to use the configured area for unassigned screens.
+
 ## 0.13.4 - The wake word wakes the Echo's screen
 
 - When an input satellite hears the wake word, the Echo's screensaver ends at once (the profile's `kiosk_screensaver` switch is turned off), as the screen of an Echo wakes when it is spoken to. Until now it ended when the request arrived, a few seconds later, and the Echo spent the start of its turn leaving it: on the kitchen Show on 2026-12-07 the first sound came 0.89 seconds after the request with the screen dimmed, and 0.76 seconds with the screensaver ended three seconds before.

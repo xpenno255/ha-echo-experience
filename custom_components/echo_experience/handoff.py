@@ -42,8 +42,18 @@ class WakeHandoff:
         self.hass, self.runtime, self.clock, self.sleep = hass, runtime, clock, sleep
         self.unsubscribe = None
         self.records = {}
-        self.watched = {s: p for p in runtime.profiles if p['relay'].get('handoff', True) and len(input_satellites(p)) > 1
+        self.configure()
+
+    def configure(self):
+        self.watched = {s: p for p in self.runtime.profiles if p['relay'].get('handoff', True) and len(input_satellites(p)) > 1
                         for s in input_satellites(p)}
+
+    def refresh(self):
+        self.stop()
+        self.configure()
+        self.records = {k: v for k, v in self.records.items()
+                        if all(self.watched.get(v[key], {}).get('id') == k for key in ('audio', 'ear'))}
+        self.start()
 
     # ---- which satellite is which -----------------------------------------------------------
     def action(self, entity_id):

@@ -4,11 +4,11 @@
     "step": {
       "user": {
         "title": "Echo Experience",
-        "description": "Load device profiles from echo_experience.json in the Home Assistant configuration folder. Each Echo has its own satellite, speaker and dashboard view."
+        "description": "Load the room and assistant settings from echo_experience.json."
       }
     },
     "error": {
-      "invalid_profiles": "Check echo_experience.json: profiles must have unique satellites, device IDs and paths, with a music player and weather entity."
+      "invalid_profiles": "Check echo_experience.json for duplicate devices, display areas or paths and invalid room settings."
     },
     "abort": {
       "already_configured": "Echo Experience is already configured."
@@ -18,31 +18,37 @@
     "step": {
       "init": {
         "title": "Echo Experience options",
-        "description": "Choose whether the integration manages the dashboard, then pick an Echo to set its music background. Each runtime_<profile> field pins where that Echo's voice satellite runs: auto follows Kiosk Satellite (native when its ESPHome satellite is connected, otherwise the Voice Satellite browser runtime); dashboard or native forces that identity for new timers. Saving reloads Echo Experience, which forgets ringing alarms; change it only while no timer runs.",
+        "description": "Choose dashboard areas and a display to configure. The runtime setting selects the voice runtime on a Kiosk screen. Auto follows the Kiosk connection. Saving reloads Echo Experience and forgets ringing alarms. Save while timers are idle.",
         "data": {
           "manage_dashboard": "Manage the Echo Home dashboard",
-          "device": "Echo"
+          "device": "Display",
+          "tablet_areas": "Areas with a dashboard-only screen"
         },
         "data_description": {
           "manage_dashboard": "When on, the integration keeps the echo-home dashboard in sync with the profiles. Turn off to keep a hand-edited dashboard.",
-          "device": "The Echo whose music background you want to change. Each Echo keeps its own choice."
+          "device": "Choose a display to set its music background and, for a voice-capable room screen, where replies and timers sound.",
+          "tablet_areas": "Select rooms with a tablet or browser. Open /echo-home/area_<area_id> there. Leave rooms with a configured display out of this list."
         }
       },
       "music_style": {
-        "title": "Music background",
-        "description": "Background for the music view on {device}. Cover, details and controls stay in the same place in every style.",
+        "title": "Display settings",
+        "description": "Settings for {device}",
         "data": {
-          "music_style": "Music background"
+          "music_style": "Music background",
+          "voice_output": "Spoken replies and timer alarms"
         },
         "data_description": {
-          "music_style": "Artwork wash is the default."
+          "music_style": "Artwork wash is the default.",
+          "voice_output": "Use Echo Relay on the room assistants to switch between outputs here. Screen audio requires Kiosk Satellite with native voice support. Music keeps its own speaker."
         }
       }
     },
     "error": {
       "invalid_profiles": "Check echo_experience.json: no Echo profiles could be read, so only dashboard management can be changed.",
-      "unknown_device": "That Echo is not in echo_experience.json.",
-      "invalid_style": "Choose one of the listed music backgrounds."
+      "unknown_device": "Choose a configured display.",
+      "invalid_style": "Choose one of the listed music backgrounds.",
+      "display_conflict": "Choose areas without a configured display or an existing dashboard path.",
+      "invalid_voice_output": "Choose the listening assistant or the room screen."
     }
   },
   "selector": {
@@ -51,6 +57,12 @@
         "wash": "Artwork wash",
         "colour": "Colour atmosphere",
         "bleed": "Full-bleed"
+      }
+    },
+    "voice_output": {
+      "options": {
+        "screen": "Room screen",
+        "listener": "Assistant that heard the request"
       }
     }
   },

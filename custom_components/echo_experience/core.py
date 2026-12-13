@@ -24,16 +24,70 @@ def apply_profile_options(profiles, options):
     return profiles
 
 RUNTIMES = ('auto','dashboard','native')
+VOICE_OUTPUTS = ('listener','screen')
 DEFAULT_VOLUME_STEP = 0.05
 
+def room_config(config, options):
+    """Expand dashboard-only rooms once, before discovering their assistants."""
+    routing=config.get('area_routing')
+    if not isinstance(routing,dict):
+        validate_profiles(config)
+        if any(p.get('voice_output') for p in config['devices']):
+            raise ValueError('Area displays require area_routing')
+        return config
+    profiles=config.setdefault('devices',[])
+    areas=options.get('tablet_areas',routing.get('tablet_areas',[]))
+    if not isinstance(areas,list):raise ValueError('Invalid tablet areas')
+    for area in areas:
+        if not isinstance(area,str) or not re.fullmatch(r'[a-z0-9_]+',area):
+            raise ValueError('Invalid tablet area')
+        profiles.append({'id':'area_'+area,'area_id':area,'display_only':True,
+                         'name':area.replace('_',' ').title()})
+    for p in profiles:
+        if p.get('area_id') and not p.get('screenless'):
+            for key in ('weather','music_assistant_entry','music_resolver_agent'):
+                if key in routing:p.setdefault(key,routing[key])
+            if not p.get('display_only') and (choice:=options.get('voice_output_'+p['id'])) in VOICE_OUTPUTS:
+                p['voice_output']=choice
+    return validate_profiles(config)
+
 def validate_profiles(config):
-    profiles=config.get('devices', [])
-    if not profiles: raise ValueError('At least one device profile is required')
+    profiles=config.setdefault('devices', [])
+    routing=config.get('area_routing')
+    if routing is not None and (not isinstance(routing,dict) or not routing.get('music_assistant_entry')
+                                or not str(routing.get('weather','')).startswith('weather.')):
+        raise ValueError('Area routing requires weather and a Music Assistant entry')
+    if not profiles and not routing: raise ValueError('At least one device profile is required')
+    assistants=(routing or {}).get('assistants',[])
+    if not isinstance(assistants,list) or not all(isinstance(s,str) and re.fullmatch(r'assist_satellite\.[a-z0-9_]+',s) for s in assistants) or len(set(assistants))!=len(assistants):
+        raise ValueError('Invalid area assistants')
+    areas=set()
     for field in ('id','satellite','device_id'):
-        values=[p[field] for p in profiles]
+        values=[p[field] for p in profiles if field=='id' or not p.get('display_only')]
         if len(set(values)) != len(values) or not all(values): raise ValueError('Duplicate or missing '+field)
     for p in profiles:
         if not re.fullmatch(r'[a-z0-9_]+',p['id']): raise ValueError('Invalid device slug')
+        if not isinstance(p.get('screenless',False),bool):raise ValueError('Invalid screenless flag')
+        if 'listeners' in p:raise ValueError('Listeners are resolved from the registry')
+        if not isinstance(p.get('display_only',False),bool):raise ValueError('Invalid display_only')
+        tablet=p.get('display_only')
+        area=p.get('area_id')
+        if tablet and (p.get('screenless') or p.get('satellite') or p.get('device_id') or p.get('native') or p.get('runtime','auto')!='auto'):
+            raise ValueError('A tablet cannot own a voice identity')
+        if not p.get('screenless') and ('area_id' in p or tablet or 'voice_output' in p):
+            if not isinstance(area,str) or not re.fullmatch(r'[a-z0-9_]+',area) or area in areas:
+                raise ValueError('Each display needs a unique area')
+            areas.add(area)
+            if p.setdefault('voice_output','listener' if tablet else 'screen') not in VOICE_OUTPUTS or (tablet and p['voice_output']!='listener'):
+                raise ValueError('Invalid voice output for display')
+            p.setdefault('dashboard','echo-home/'+p['id'])
+        elif p.get('screenless') and 'voice_output' in p:
+            raise ValueError('Only an area display can set voice_output')
+        if p.get('screenless') and (p.get('native') or p.get('input_satellites') or p.get('runtime','auto')!='auto'
+                                    or any(k.startswith('kiosk_') and p[k] for k in p)):
+            raise ValueError('Screenless satellites cannot have a Kiosk, runtime pin or relay inputs')
+        if 'room_light' in p and not (isinstance(p['room_light'],str) and re.fullmatch(r'light\.[a-z0-9_]+',p['room_light'])):
+            raise ValueError('Invalid room light')
         # Optional native Kiosk Satellite identity (ESPHome) of the same physical Echo; derived at setup when absent.
         native=p.get('native')
         if native is not None:
@@ -46,11 +100,16 @@ def validate_profiles(config):
         p.setdefault('runtime','auto')
         if p['runtime'] not in RUNTIMES:raise ValueError('Invalid runtime')
         for k,domain in [('satellite','assist_satellite.'),('music_player','media_player.'),('weather','weather.')]:
+            if k=='satellite' and tablet:continue
+            if k=='music_player' and (p.get('screenless') or area) and p.get(k) is None:
+                p[k]=None
+                if p.setdefault('speakers',[]):raise ValueError('Default speaker missing')
+                continue
             if not p[k].startswith(domain): raise ValueError('Invalid '+k)
         p.setdefault('name',p['id'].replace('_',' ').title())
         p.setdefault('controls',[])
         p.setdefault('speakers',[{'entity_id':p['music_player'],'name':p['name']}])
-        if p['music_player'] not in [x['entity_id'] for x in p['speakers']]:raise ValueError('Default speaker missing')
+        if p['music_player'] and p['music_player'] not in [x['entity_id'] for x in p['speakers']]:raise ValueError('Default speaker missing')
         if not all(x['entity_id'].startswith('media_player.') for x in p['speakers']):raise ValueError('Invalid speaker')
         # Native players that make up this Echo's speaker, so playback started from the Sonos app or Spotify
         # Connect (which leaves the Music Assistant entity idle) still shows and is controlled here.
@@ -138,12 +197,14 @@ def volume_level(state):
     return float(value)
 
 def identities(p):
-    """Every voice identity of one physical Echo: the browser (Voice Satellite) one, then the native ESPHome one."""
-    ids=[{'runtime':'dashboard','satellite':p.get('satellite'),'device_id':p.get('device_id')}]
+    """Every device that can own a timer in this room, exactly once."""
+    if p.get('screenless'):
+        return [{'runtime':'satellite','satellite':p['satellite'],'device_id':p['device_id']}]
+    ids=[] if p.get('display_only') else [{'runtime':'dashboard','satellite':p.get('satellite'),'device_id':p.get('device_id')}]
     native=p.get('native')
     if native and native.get('satellite') and native.get('device_id'):
         ids.append({'runtime':'native','satellite':native['satellite'],'device_id':native['device_id'],'node':native.get('node')})
-    return ids
+    return ids+list(p.get('listeners',()))
 
 def identity(p, runtime):
     return next((i for i in identities(p) if i['runtime']==runtime),None)

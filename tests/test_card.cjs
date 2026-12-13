@@ -20,6 +20,9 @@ native._hass={states:{'media_player.kitchen_ma':{state:'idle'},'media_player.kit
 native.syncPlayback();assert.equal(native.view,'home','another room playing natively stays out');
 native._hass.states['media_player.dining_sonos'].state='playing';assert.equal(native.activePlayer,'media_player.dining_sonos','an idle coordinator is not trusted');native._hass.states['media_player.kitchen_sonos'].state='playing';native.syncPlayback();assert.equal(native.view,'music','native playback opens music');
 assert.equal(native.activePlayer,'media_player.kitchen_sonos','controls go to the group coordinator');
+group.group_members.unshift('media_player.living_sonos');
+assert.equal(native.activePlayer,'media_player.kitchen_sonos','a different room cannot become this card’s target');
+group.group_members.shift();
 native._hass.states['media_player.kitchen_ma'].state='playing';assert.equal(native.activePlayer,'media_player.kitchen_ma','Music Assistant wins when both play');
 native._hass.states['media_player.kitchen_ma'].state='idle';native._hass.states['media_player.dining_sonos'].state='idle';native._hass.states['media_player.kitchen_sonos'].state='idle';native.syncPlayback();assert.equal(native.view,'home','stopping returns an auto-opened view');
 native.view='timers';native._hass.states['media_player.kitchen_sonos'].state='playing';native.syncPlayback();assert.equal(native.view,'timers','timers keep precedence');
@@ -103,6 +106,13 @@ const big=convHtml({equation:'x',value:1e15,from_unit:'mm',to_unit:'km',result:1
 ok(convHtml({equation:'x',value:1,from_unit:'<u>',to_unit:'<u>',result:1}).includes('&lt;u&gt;')&&balanced(big),'conversion units escaped');
 const pasta={id:'p1',name:'Pasta <b>',is_active:true,seconds_left:540,sampled_at:Date.now()/1000},eggs={id:'e1',name:'Eggs',is_active:false,seconds_left:125,sampled_at:0};
 const empty=view(null).timers();ok(empty.includes('layout-empty')&&empty.includes('Something on the stove?')&&empty.includes('id="timer-form"'),'empty timers keep the creation form');
+const shared=view(null,{profile:{listeners:[{device_id:'a',satellite:'assist_satellite.a'},{device_id:'b',satellite:'assist_satellite.b'}]}});
+shared._hass.states['assist_satellite.a']={attributes:{friendly_name:'Desk <Dot>'}};
+ok(shared.timers().includes('name="listener"')&&shared.timers().includes('Desk &lt;Dot&gt;')&&shared.timers().includes('value="b"'),'choose a timer destination in this room');
+ok(!empty.includes('name="listener"'),'single destination needs no picker');
+shared.refresh=initial=>{shared.refreshed=initial;};
+shared.receive({device:'kitchen',refresh:true});ok(shared.refreshed,'refresh room after membership changes');
+shared.receive({device:'kitchen',revoked:true});eq(shared.data,null,'clear the card if a new assistant is not accessible');
 const form=/<form id="timer-form"[^>]*><input name="name"[^>]*maxlength="80"[^>]*><input name="minutes"[^>]*type="number" min="0.02" max="1440" step="any"[^>]*required>/;ok(form.test(empty),'timer form fields and validation unchanged');
 const one=view(null,{timers:[pasta]}).timers();ok(one.includes('layout-one')&&one.includes('data-countdown="p1"')&&one.includes('9:00')&&one.includes('Running')&&one.includes('Pasta &lt;b&gt;'),'single timer: large, named, running');
 ok(['timer:pause:p1','timer:add:p1','timer:cancel:p1'].every(x=>one.includes(`data-do="${x}"`))&&form.test(one),'single timer keeps pause, +1 min, cancel and the form');

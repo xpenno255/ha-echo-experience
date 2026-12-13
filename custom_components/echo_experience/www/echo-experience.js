@@ -94,7 +94,7 @@ class EchoExperienceCard extends HTMLElement {
   // What is actually carrying this Echo's music: the selected player when active, else a playing (then paused) native
   // member's group coordinator, so the Sonos app or Spotify Connect shows here. Mirrors Experience.playback_target.
   get activePlayer(){const states=this._hass?.states||{},selected=this.player,native=this.data?.profile?.native_players||[];
-    for(const wanted of ['playing','paused']){if(states[selected]?.state===wanted)return selected;const hit=native.find(e=>states[e]?.state===wanted),lead=states[hit]?.attributes?.group_members?.[0];if(hit)return states[lead]?.state===wanted?lead:hit;}
+    for(const wanted of ['playing','paused']){if(states[selected]?.state===wanted)return selected;const hit=native.find(e=>states[e]?.state===wanted),lead=states[hit]?.attributes?.group_members?.[0];if(hit)return native.includes(lead)&&states[lead]?.state===wanted?lead:hit;}
     return selected;}
   get musicStyle(){const s=this.data?.profile?.music_style;return STYLES.includes(s)?s:'wash';}
   // The card fills the space below its own top edge; recompute that on resize/rotation without re-rendering, so a
@@ -134,6 +134,8 @@ class EchoExperienceCard extends HTMLElement {
   }
   receive(event){
     if(this.config.ambient||event.device!==this.config.device)return;
+    if(event.revoked){this.data=null;this.result=null;this.view='home';this.linkFailed('Room access unavailable');return;}
+    if(event.refresh){this.result=null;this.view='home';this.refresh(true);return;}
     if(event.timers && this.data)this.data.timers=event.timers;
     if(event.ringing && this.data)this.data.ringing=event.ringing;
     if(event.dismiss)return this.dismiss(event.dismiss);
@@ -230,9 +232,11 @@ class EchoExperienceCard extends HTMLElement {
   ringingCards(){return (this.data.ringing||[]).map(t=>this.timerCard(t,'finished')).join('');}
   timers(){const timers=this.data.timers||[],ringing=this.data.ringing||[],n=timers.length+ringing.length,running=timers.filter(t=>t.is_active).length;
     const sub=n?[[ringing.length,'finished'],[running,'running'],[timers.length-running,'paused']].filter(([c])=>c).map(([c,w])=>`${c} ${w}`).join(' · '):'Ready when you are';
+    const listeners=this.data.profile?.listeners||[];
+    const choice=listeners.length>1?`<select name="listener" aria-label="Ring on" required><option value="">Ring on…</option>${listeners.map(i=>`<option value="${esc(i.device_id)}">${esc(this._hass?.states[i.satellite]?.attributes?.friendly_name||i.satellite)}</option>`).join('')}</select>`:'';
     const layout=!n?'empty':n===1?'one':n===2?'two':n<=4?'few':'many';
-    return `${this.head('Timers',sub)}<div class="view-body timers-body"><div class="timer-grid layout-${layout}">${n?this.ringingCards()+timers.map(t=>this.timerCard(t,t.is_active?'running':'paused')).join(''):`<div class="empty timer-empty"><div class="empty-icon">${icon('timer-sand')}</div><h2>Something on the stove?</h2><p>“Set a pasta timer for twelve minutes”, or start one below.</p><p class="muted">Each Echo keeps its own timers.</p></div>`}</div>
-    <form id="timer-form" class="inline-form timer-form" aria-label="Start a timer"><input name="name" aria-label="Timer name" placeholder="Timer name" maxlength="80" value=""><input name="minutes" aria-label="Minutes" type="number" min="0.02" max="1440" step="any" placeholder="Minutes" required><button type="submit" class="primary">${icon('plus')} Start timer</button></form></div>`;}
+    return `${this.head('Timers',sub)}<div class="view-body timers-body"><div class="timer-grid layout-${layout}">${n?this.ringingCards()+timers.map(t=>this.timerCard(t,t.is_active?'running':'paused')).join(''):`<div class="empty timer-empty"><div class="empty-icon">${icon('timer-sand')}</div><h2>Something on the stove?</h2><p>“Set a pasta timer for twelve minutes”, or start one below.</p><p class="muted">Timers for this room appear here.</p></div>`}</div>
+    <form id="timer-form" class="inline-form timer-form" aria-label="Start a timer"><input name="name" aria-label="Timer name" placeholder="Timer name" maxlength="80" value=""><input name="minutes" aria-label="Minutes" type="number" min="0.02" max="1440" step="any" placeholder="Minutes" required>${choice}<button type="submit" class="primary">${icon('plus')} Start timer</button></form></div>`;}
   // ---- Music -------------------------------------------------------------------------------------------------------
   nowPlaying(){const mp=this._hass.states[this.activePlayer],a=mp?.attributes||{},raw=a.entity_picture_local||a.entity_picture;
     const art=safeUrl(raw)&&!this.failedArt.has(raw)?raw:'';const live=!!mp&&!['unavailable','unknown'].includes(mp.state);return {mp,a:live?a:{},art:live?art:'',live,playing:mp?.state==='playing',radio:live&&isRadio(a)};}
@@ -321,7 +325,7 @@ class EchoExperienceCard extends HTMLElement {
       const cur=Number(a.current_temperature),fmt=v=>Number.isInteger(c.step)?String(Math.round(v)):v.toFixed(1);
       return `<li class="tile heat${heating?' is-heating':''}${c.available?'':' is-unavailable'}"><div class="heat-top"><h3>${esc(label)}</h3>${info(id,label)}</div><p class="heat-state">${icon(heating?'fire':'thermostat')}<span>${esc(state)}</span></p><p class="heat-now"><span class="visually-hidden">Now </span>${a.current_temperature!=null&&Number.isFinite(cur)?`${cur.toFixed(1)}<span>${esc(c.unit)}</span>`:'—'}</p>${c.adjustable?`<div class="heat-set">${this.button(`Lower ${label} target`,`heat:${id}:-1`,icon('minus'),'round small',c.target-c.step<c.min-1e-9?'disabled':'')}<p class="heat-target"><span>Set to</span><b>${fmt(c.target)}${esc(c.unit)}</b></p>${this.button(`Raise ${label} target`,`heat:${id}:1`,icon('plus'),'round small',c.target+c.step>c.max+1e-9?'disabled':'')}</div>`:a.target_temp_low!=null&&a.target_temp_high!=null?`<p class="heat-target"><span>Range</span><b>${esc(a.target_temp_low)}–${esc(a.target_temp_high)}${esc(c.unit)}</b></p>`:''}</li>`;};
     const generic=id=>{const s=st[id];return `<li class="tile">${this.button(`${name(id)}, ${s?.state||'unavailable'}. Show details`,`info:${id}`,`${icon(s?.attributes?.icon?.replace('mdi:','')||'information-outline')}<b>${esc(name(id))}</b><span>${esc(s?.state||'Unavailable')}</span>`,'tile-main')}</li>`;};
-    return `${this.head('Controls')}<div class="view-body controls">${!ids.length?'<p class="muted">Room controls can be assigned in this Echo’s profile.</p>':''}${lights.length?`<section class="ctl-group" aria-labelledby="ctl-lights"><h2 id="ctl-lights">${prefix?esc(prefix)+' lights':'Lights'}</h2><ul class="light-grid">${lights.map(light).join('')}</ul></section>`:''}${climates.length?`<section class="ctl-group" aria-labelledby="ctl-heat"><h2 id="ctl-heat">Heating</h2><ul class="heat-grid">${climates.map(heat).join('')}</ul></section>`:''}${other.length?`<section class="ctl-group" aria-labelledby="ctl-other"><h2 id="ctl-other">Other</h2><ul class="light-grid">${other.map(generic).join('')}</ul></section>`:''}${this.hint('Turn on the kitchen lights.')}</div>`;}
+    return `${this.head('Controls')}<div class="view-body controls">${!ids.length?'<p class="muted">Room controls can be assigned in this Echo’s profile.</p>':''}${lights.length?`<section class="ctl-group" aria-labelledby="ctl-lights"><h2 id="ctl-lights">${prefix?esc(prefix)+' lights':'Lights'}</h2><ul class="light-grid">${lights.map(light).join('')}</ul></section>`:''}${climates.length?`<section class="ctl-group" aria-labelledby="ctl-heat"><h2 id="ctl-heat">Heating</h2><ul class="heat-grid">${climates.map(heat).join('')}</ul></section>`:''}${other.length?`<section class="ctl-group" aria-labelledby="ctl-other"><h2 id="ctl-other">Other</h2><ul class="light-grid">${other.map(generic).join('')}</ul></section>`:''}${this.hint('Turn on the lights.')}</div>`;}
   toggleLight(id){const s=this._hass.states[id];if(!s||!['on','off'].includes(s.state))return;return this.service('light',s.state==='on'?'turn_off':'turn_on',{entity_id:id});}
   stepClimate(id,direction){if(!id.startsWith('climate.'))return;const c=this.climateInfo(id);if(!c.adjustable)return;
     const next=Math.round((c.target+Math.sign(direction)*c.step)/c.step)*c.step,value=Number(Math.min(c.max,Math.max(c.min,next)).toFixed(2));
@@ -342,7 +346,7 @@ class EchoExperienceCard extends HTMLElement {
     // Artwork that fails to load is remembered (bounded) and replaced by the fallback on the next render.
     this.shadowRoot.querySelectorAll('img[data-art]').forEach(img=>img.onerror=()=>{if(this.failedArt.has(img.dataset.art))return;this.failedArt.add(img.dataset.art);if(this.failedArt.size>20)this.failedArt.delete(this.failedArt.values().next().value);this.render();});
     const form=(id,fn)=>{const f=this.shadowRoot.getElementById(id);if(f)f.onsubmit=e=>{e.preventDefault();const values=Object.fromEntries(new FormData(f));f.querySelectorAll('input,select').forEach(el=>el.blur());fn(values);};};
-    form('timer-form',v=>this.action('timer',{operation:'start',name:v.name||'Timer',seconds:Math.round(Number(v.minutes)*60)}));
+    form('timer-form',v=>this.action('timer',{operation:'start',name:v.name||'Timer',seconds:Math.round(Number(v.minutes)*60),...(v.listener?{listener:v.listener}:{})}));
     form('music-form',v=>this.action('music',{action:'play',...v}));
     const speaker=this.shadowRoot.getElementById('speaker');if(speaker)speaker.onchange=()=>{const val=speaker.value;speaker.blur();this.action('music',{action:'select',speaker:val});};
     const volume=this.shadowRoot.getElementById('volume');if(volume){volume.oninput=()=>{volume.style.setProperty('--fill',`${volume.value}%`);const out=volume.parentElement.querySelector('output');if(out)out.textContent=`${volume.value}%`;};volume.onchange=()=>this.action('music',{action:'volume',volume:Number(volume.value)});}
@@ -524,7 +528,7 @@ input,select{border:1px solid #ffffff2a;background:#1B3542;border-radius:12px;pa
 .is-finished{border-color:#EFBF73a6;background:linear-gradient(170deg,#5A3A22e6 0%,#3B2A22e6 100%)}.is-finished .timer-state{background:var(--amber);color:var(--amber-ink)}.is-finished .countdown{color:var(--amber)}
 @keyframes ring{0%,100%{box-shadow:0 0 0 0 #EFBF7300}50%{box-shadow:0 0 0 6px #EFBF7340}}.is-finished{animation:ring 2s ease-in-out infinite}
 .layout-one .timer-card{padding:26px 30px;gap:14px}.layout-one .timer-name{font-size:clamp(24px,2.8vw,34px)}.layout-one .timer-state{font-size:17px;padding:7px 14px 7px 11px}.layout-one .timer-actions button{min-height:60px;padding:0 22px;font-size:18px}
-.timer-form{flex:none;margin-top:0}
+.timer-form{flex:none;margin-top:0}.timer-form select{max-width:28%;min-width:0;color:var(--ink)}
 .timer-empty{min-height:0}
 /* controls */
 .controls{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);grid-template-rows:minmax(0,1fr) auto;gap:16px 26px;overflow:auto}

@@ -49,13 +49,21 @@ class ScreenHold:
 
     async def async_start(self):
         self.owned=set((await self.store.async_load() or {}).get('owned',[]))
+        self.watch()
+        await self.sync_all()
+
+    def refresh(self):
+        self.stop()
+        self.watch()
+        for p in self.profiles():self.schedule(p)
+
+    def watch(self):
         holds=[p['kiosk_hold'] for p in self.profiles()]
         if holds:
             self.unsubscribers.append(async_track_state_change_event(self.hass,holds,self.hold_changed))
             self.unsubscribers.append(async_track_time_interval(self.hass,self.recheck,RECHECK))
         players=list(dict.fromkeys(e for p in self.profiles() for e in self.players(p)))
         if players:self.unsubscribers.append(async_track_state_change_event(self.hass,players,self.music_changed))
-        await self.sync_all()
 
     def stop(self):
         for unsubscribe in [*self.unsubscribers,*self.pending.values()]:unsubscribe()

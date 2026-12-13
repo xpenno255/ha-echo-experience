@@ -71,6 +71,15 @@ class DashboardTest(unittest.IsolatedAsyncioTestCase):
     async def test_no_dashboards_collection_is_ever_instantiated(self):
         src=(ROOT/'custom_components/echo_experience/dashboard.py').read_text()
         self.assertNotIn('DashboardsCollection(',src)
+    async def test_remove_last_tablet_only_clears_generated_views(self):
+        dash=Dash({'views':[]})
+        h=self.hass(dash)
+        self.assertEqual(await dashboard.async_manage(h,[],'test'),'disabled')
+        await dashboard.async_manage(h,PROFILES,'test')
+        previous=dash.config
+        self.assertEqual(await dashboard.async_manage(h,[{'screenless':True}],'test'),'saved')
+        self.assertEqual(dash.config['views'],[])
+        self.assertEqual(FakeStore.data[dashboard.BACKUPS_KEY]['backups'][0],previous)
     async def test_read_failure_fails_closed_without_writing(self):
         dash=Dash(LEGACY);dash.async_load=AsyncMock(side_effect=OSError('disk'))
         self.assertEqual(await dashboard.async_manage(self.hass(dash),PROFILES,'0.6.0'),'read_failed')

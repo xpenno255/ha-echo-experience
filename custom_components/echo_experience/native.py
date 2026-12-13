@@ -48,7 +48,7 @@ def derive_identities(hass, profiles):
         return {p['id']: 'registry unavailable' for p in profiles if not p.get('native')}
     skipped = {}
     for p in profiles:
-        if p.get('native'):
+        if p.get('native') or p.get('screenless') or p.get('display_only'):
             continue
         try:
             found, reason = _derive_one(entities, p)
@@ -120,6 +120,8 @@ def timer_device(manager, device_id):
 
 def mode(p, overrides):
     """An explicit pin (options flow) beats the profile file, which beats auto."""
+    if p.get('screenless') or p.get('display_only'):
+        return 'satellite'
     pinned = (overrides or {}).get(p['id'])
     if pinned in ('dashboard', 'native'):
         return pinned
@@ -129,6 +131,9 @@ def mode(p, overrides):
 def active_identity(hass, p, overrides, manager=None):
     """The identity new timers belong to. auto: native while its satellite is up and holds a timer handler."""
     wanted = mode(p, overrides)
+    if wanted == 'satellite':
+        listeners = identities(p)
+        return listeners[0] if len(listeners) == 1 else None
     native = identity(p, 'native')
     if wanted == 'native':
         return native or identity(p, 'dashboard')
@@ -325,7 +330,7 @@ class TurnWatcher:
     """Shows the spoken answer of native turns, which no Voice Satellite chat event describes.
 
     The Echo Experience API instance is created inside the agent's chat log context, so the conversation is tied
-    to the asking device there. Only native-origin turns are followed; browser turns keep voice_satellite_chat.
+    to the asking device there. Browser turns keep voice_satellite_chat.
     """
 
     def __init__(self, hass, show):
@@ -334,7 +339,7 @@ class TurnWatcher:
         self.closed = False
 
     def track(self, p, ident):
-        if self.closed or not ident or ident['runtime'] != 'native':
+        if self.closed or not ident or ident['runtime'] not in ('native', 'satellite'):
             return False
         log = current_chat_log()
         contents = getattr(log, 'content', None)

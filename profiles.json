@@ -2,6 +2,9 @@
   "devices": [
     {
       "id": "echo_show_8",
+      "area_id": "kitchen",
+      "voice_output": "screen",
+      "room_light": "light.kitchen_diner_lights_all",
       "name": "Kitchen Echo",
       "satellite": "assist_satellite.echo_show_8",
       "device_id": "3cbf784cee34a3c4249e1cd03060b6dc",
@@ -48,6 +51,7 @@
       ],
       "input_satellites": [
         "assist_satellite.echo_dot_2_12b84c_assist_satellite",
+        "assist_satellite.echo_dot_5_3b1a4f_assist_satellite",
         "assist_satellite.respeaker_xvf3800_d75264_assist_satellite"
       ],
       "music_resolver_agent": "conversation.echo_music_resolver",
@@ -55,8 +59,16 @@
         "pipeline": 1,
         "duration": 15,
         "wake_cue": false,
+        "handoff": false,
         "fallback_agent": "conversation.echo_home"
       }
     }
-  ]
+  ],
+  "area_routing": {
+    "assistants": [],
+    "tablet_areas": [],
+    "music_assistant_entry": "01JFSPTJYGV580720DYSKY6CRK",
+    "music_resolver_agent": "conversation.echo_music_resolver",
+    "weather": "weather.met_office_weoley_castle"
+  }
 }

@@ -1,7 +1,8 @@
 """Behavioural checks for volume ownership, failure recovery and isolation."""
+import asyncio
 import copy
 from types import SimpleNamespace as NS
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 import unittest
 
 # Bootstrap the installed HA imports in the same way as the existing tests.
@@ -152,6 +153,21 @@ class DuckingTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls[-2:], [('media_player.left', .74), ('media_player.right', .09)])
         self.assertEqual(self.manager.leases, {})
         self.assertEqual(self.states['media_player.other_room'].attributes['volume_level'], .5)
+
+    async def test_move_restores_the_previous_room_before_ducking_the_new_one(self):
+        await self.active()
+        self.calls.clear()
+        self.hass.async_create_task = lambda coro, name: asyncio.create_task(coro, name=name)
+        new_room = {**self.cfg, 'players': ['media_player.other_room']}
+        with patch('custom_components.echo_experience.ducking.async_track_state_change_event') as watch:
+            self.manager.update_profiles([{'satellite': 'assist_satellite.kitchen', 'ducking': new_room}])
+            await self.manager.task
+            self.assertIn('media_player.other_room', watch.call_args.args[1])
+            self.assertEqual(self.calls, [('media_player.left', .74), ('media_player.right', .09),
+                                          ('media_player.other_room', .05)])
+            await self.manager.async_close()
+            self.assertEqual(self.calls[-1], ('media_player.other_room', .5))
+            watch.return_value.assert_called_once()
 
     async def test_shared_speakers_wait_until_both_satellites_finish(self):
         await self.active()

@@ -424,7 +424,9 @@ class SetupWiringTest(unittest.IsolatedAsyncioTestCase):
         listened = [c.args[0] for c in self.hass.bus.async_listen.call_args_list]
         # state_changed while an input satellite is watched for its wake word (it quietens the Echo, cue or not).
         cue = any(p['input_satellites'] for p in self.hass.data[module.DOMAIN].profiles)
-        self.assertEqual(listened, ['voice_satellite_chat', 'voice_satellite_timer', native.TIMER_EVENT] + (['state_changed'] if cue else []))
+        self.assertEqual(listened, ['device_registry_updated', 'entity_registry_updated',
+                                    'voice_satellite_chat', 'voice_satellite_timer', native.TIMER_EVENT]
+                         + (['state_changed'] if cue else []))
         runtime = self.hass.data[module.DOMAIN]
         self.assertEqual(runtime.overrides, {'echo_show_8': 'native'})
         self.assertIsInstance(runtime.turns, native.TurnWatcher)
@@ -494,6 +496,13 @@ class ChatLogTest(Base):
         await self.settle()
         self.assertEqual(self.answers(), [('kitchen', 'answer', {'speech': 'It is ten past two.', 'question': 'what time is it'})])
         self.assertEqual(self.runtime.turns.turns, {}, 'the turn is forgotten once shown')
+
+    async def test_listener_answer_is_shown_only_on_its_room_display(self):
+        self.kitchen['listeners']=[{'runtime':'satellite','satellite':'assist_satellite.dot','device_id':'dot'}]
+        log = await self.ask('dot','dot-turn','what time is it')
+        log.content.append(NS(role='assistant',content='Ten past two.',tool_calls=None))
+        await self.settle()
+        self.assertEqual(self.answers(), [('kitchen','answer',{'speech':'Ten past two.','question':'what time is it'})])
 
     async def test_tool_turn_adds_speech_to_the_tool_view(self):
         log = await self.ask('esp-kitchen', 'c1')

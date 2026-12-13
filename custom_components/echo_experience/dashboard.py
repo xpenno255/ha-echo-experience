@@ -23,6 +23,7 @@ _LOGGER=logging.getLogger(__name__)
 def build_views(profiles):
     views=[]
     for p in profiles:
+        if p.get('screenless'):continue
         views.append({'title':p['name'],'path':p['id'],'type':'panel','cards':[{'type':'custom:echo-experience-card','device':p['id']}]})
         views.append({'title':p['name']+' Screensaver','path':p['id']+'-screensaver','type':'panel','subview':True,'cards':[{'type':'custom:echo-experience-card','device':p['id'],'ambient':True}]})
     return views
@@ -56,7 +57,9 @@ async def async_manage(hass,profiles,version,enabled=True):
     """Returns one of: disabled, unavailable, missing, yaml, hand_edited, unchanged, saved, failed."""
     for key in ISSUES:ir.async_delete_issue(hass,DOMAIN,key)
     if not enabled:return 'disabled'
+    no_displays=all(p.get('screenless') for p in profiles)
     lovelace=hass.data.get('lovelace')
+    if no_displays and not getattr(lovelace,'dashboards',{}).get(URL_PATH):return 'disabled'
     if lovelace is None or not hasattr(lovelace,'dashboards'):return 'unavailable'
     existing=lovelace.dashboards.get(URL_PATH)
     if existing is None:
@@ -67,6 +70,7 @@ async def async_manage(hass,profiles,version,enabled=True):
         return 'yaml'
     store=Store(hass,1,STORE_KEY)
     snapshot=(await store.async_load() or {}).get('config')
+    if no_displays and not (snapshot or {}).get('views'):return 'disabled'
     wanted=build_config(profiles,version)
     try:current=await existing.async_load(False)
     except Exception as err:

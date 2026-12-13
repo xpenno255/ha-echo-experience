@@ -56,6 +56,32 @@ class OptionsFlowTest(unittest.IsolatedAsyncioTestCase):
     async def test_unknown_device_is_rejected(self):
         form=await self.flow().async_step_init({'manage_dashboard':False,'device':'garage'})
         self.assertEqual((form['step_id'],form['errors']),('init',{'device':'unknown_device'}))
+    async def test_tablet_areas_and_room_audio_are_independent(self):
+        self.path.write_text((ROOT/'profiles.json').read_text())
+        f=self.flow()
+        initial=await f.async_step_init()
+        self.assertEqual(initial['data_schema']({})['tablet_areas'],[])
+        form=await f.async_step_init({'device':'echo_show_8','tablet_areas':['kitchen']})
+        self.assertEqual(form['errors'],{'tablet_areas':'display_conflict'})
+        form=await f.async_step_init({'device':'echo_show_8','tablet_areas':['study']})
+        self.assertEqual(form['data_schema']({})['voice_output'],'screen')
+        done=await f.async_step_music_style({'music_style':'wash','voice_output':'listener'})
+        self.assertEqual(done['data']['tablet_areas'],['study'])
+        self.assertEqual(done['data']['voice_output_echo_show_8'],'listener')
+        self.entry.options=done['data']
+        f=self.flow()
+        form=await f.async_step_init({'device':'area_study','tablet_areas':['study']})
+        self.assertNotIn('voice_output',form['data_schema']({}))
+        done=await f.async_step_music_style({'music_style':'bleed'})
+        self.assertEqual(done['data']['voice_output_echo_show_8'],'listener')
+
+    async def test_add_first_tablet_without_an_existing_screen(self):
+        self.path.write_text(json.dumps({'area_routing':{'weather':'weather.home','music_assistant_entry':'ma'}}))
+        f=self.flow()
+        form=await f.async_step_init()
+        self.assertNotIn('device',form['data_schema']({}))
+        done=await f.async_step_init({'manage_dashboard':True,'tablet_areas':['study']})
+        self.assertEqual(done['data']['tablet_areas'],['study'])
     async def test_malformed_stored_styles_read_as_default(self):
         self.entry.options={'music_styles':['bad']}
         f=self.flow()

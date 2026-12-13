@@ -40,16 +40,9 @@ class DuckingManager:
         self.hass = hass
         self.clock = clock
         self.store = store if store is not None else Store(hass, 1, 'echo_experience.ducking')
-        self.sources = {}
-        for p in profiles:
-            cfg = p.get('ducking', {})
-            if not cfg.get('enabled', False):
-                continue
-            # Both voice identities of the Echo (browser and native Kiosk) plus its input satellites and companions (deduplicated).
-            sensor = voice_sensor(p) if voice_sensor else None
-            for satellite in dict.fromkeys([*satellites(p), *input_satellites(p), *cfg.get('additional_satellites', []), *([sensor] if sensor else [])]):
-                self.sources.setdefault(satellite, []).append(cfg)
-        self.players = {e for configs in self.sources.values() for c in configs for e in c['players']}
+        self.voice_sensor = voice_sensor
+        self._set_profiles(profiles)
+        self.watch = None
         self.leases = {}
         self.settling = {}
         self.started = {}
@@ -64,18 +57,41 @@ class DuckingManager:
         self.dirty = False
         self.closed = False
 
+    def _set_profiles(self, profiles):
+        self.sources = {}
+        for p in profiles:
+            cfg = p.get('ducking', {})
+            if not cfg.get('enabled', False):
+                continue
+            # Both voice identities of the Echo (browser and native Kiosk) plus its input satellites and companions (deduplicated).
+            sensor = self.voice_sensor(p) if self.voice_sensor else None
+            for satellite in dict.fromkeys([*satellites(p), *input_satellites(p), *cfg.get('additional_satellites', []), *([sensor] if sensor else [])]):
+                self.sources.setdefault(satellite, []).append(cfg)
+        self.players = {e for configs in self.sources.values() for c in configs for e in c['players']}
+
+    @callback
+    def update_profiles(self, profiles):
+        """Change the watched players without losing volume leases or active turns."""
+        self._set_profiles(profiles)
+        self._watch_players()
+        self._changed(None)
+
+    def _watch_players(self):
+        if self.watch:
+            self.watch()
+        watched = self.players | set(self.sources) | set(self.leases)
+        self.watch = async_track_state_change_event(self.hass, watched, self._changed) if watched else None
+
     async def async_start(self):
         saved = await self.store.async_load()
         self.leases = (saved or {}).get('volumes', {})
         # Recover an interrupted session before starting fresh voice ownership.
         for player in list(self.leases):
             await self._restore(player)
-        watched = self.players | set(self.sources) | set(self.leases)
+        self._watch_players()
         if self.later is None:
             self.later = lambda delay: async_call_later(self.hass, delay, self._changed)
-        if watched:
-            self.unsubscribers.append(async_track_state_change_event(self.hass, watched, self._changed))
-            self.unsubscribers.append(async_track_time_interval(self.hass, self._changed, timedelta(seconds=1)))
+        self.unsubscribers.append(async_track_time_interval(self.hass, self._changed, timedelta(seconds=1)))
         self.unsubscribers.append(self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, self._stopping))
         await self.async_reconcile()
 
@@ -237,6 +253,9 @@ class DuckingManager:
 
     async def async_close(self):
         self.closed = True
+        if self.watch:
+            self.watch()
+            self.watch = None
         self._wake_in(math.inf)
         for unsubscribe in self.unsubscribers:
             unsubscribe()

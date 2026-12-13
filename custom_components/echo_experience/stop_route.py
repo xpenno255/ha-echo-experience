@@ -188,8 +188,12 @@ class StopRoute:
         target=self.runtime.playback_target(p)
         # A plain stop with nothing playing has nothing to do, so nothing is said either ("Stopped." after a stop
         # that arrived just too late for the Echo's answer sounded like a reply to nothing).
+        if not target:
+            return REPLY_TIMER if not music and await self.cancel_ending_timer(p) else REPLY_NO_TARGET
         if not music and getattr(self.hass.states.get(target),'state',None) not in PLAYING:
             return REPLY_TIMER if await self.cancel_ending_timer(p) else ''
+        try:self.runtime.check_room_speakers(p)
+        except ValueError as err:return str(err)
         return await self.stop_players([target],user_input.context,p)
 
     async def cancel_ending_timer(self,p):
@@ -229,7 +233,7 @@ class StopRoute:
         ignored as "already playing". A pause or stop asked of Echo Experience in that time ends the watch
         instead (release)."""
         self.release(p['id'])
-        if getattr(self.hass.states.get(target),'state',None) not in PLAYING:return
+        if not target or getattr(self.hass.states.get(target),'state',None) not in PLAYING:return
         watch=[]
         @callback
         def changed(event):

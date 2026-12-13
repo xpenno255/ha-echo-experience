@@ -2,7 +2,7 @@
 
 Private source: https://github.com/xpenno255/ha-echo-experience
 
-A shared Home Assistant dashboard and Assist tool integration for LineageOS Echos running Kiosk Satellite, with Voice Satellite either in the dashboard (Voice Satellite integration) or native in Kiosk Satellite. Each device has its own satellite, music output, timer ownership and display results. The current installed profile is **Kitchen Echo** (`echo_show_8`).
+One Home Assistant entry serves the whole house. Each area can have one or more Assist satellites and an optional shared display. A voice-capable screen or the assistant that heard the request can speak and ring timers. Music has a separate room speaker. The Kitchen uses this same setup with its Show and Sonos group.
 
 Dashboard: <https://homeassistant.xpennohome.uk/echo-home/echo_show_8>
 
@@ -114,7 +114,7 @@ Kiosk Satellite can run Voice Satellite natively, as a plain ESPHome Assist sate
 For an Echo with poor microphones. A Voice PE does wake word and speech-to-text only; the Echo runs the turn, speaks and shows the answer.
 
 1. Profile: add `"input_satellites": ["assist_satellite.<voice_pe>"]` to the Echo's profile (optional `relay`: `pipeline` Kiosk Assistant slot, default 1; `duration`, default 15; `wake_cue`, default true; `fallback_agent`, default `conversation.home_assistant`; `wake_words`, default `["alexa"]`). Reload Echo Experience.
-2. Create an Assist pipeline "Echo Relay": same speech-to-text as the Echo's own pipeline, conversation agent "Echo Relay" (`conversation.echo_relay`), no TTS needed.
+2. Create an Assist pipeline "Echo Relay": same speech-to-text as the Echo's own pipeline, conversation agent "Echo Relay" (`conversation.echo_relay`), with TTS enabled for local answers and fallback.
 3. Select that pipeline on the Voice PE and turn off its wake sound (the Echo gives the cue). Set the Echo's wake word to `no_wake_word`.
 4. Say stop to the Voice PE: the stop route answers it directly. A sounding alarm is silenced first, otherwise the answer the Echo is speaking is ended, otherwise the music stops. Any short phrase that is only "stop" counts ("Stop, stop!", "stop it please"), and while an alarm sounds so does every "stop ..." phrase. A running timer is only cancelled by "stop timer" or "stop <name> timer".
 
@@ -124,7 +124,31 @@ While the Echo has a running or ringing timer, a misheard "stop timer" (a short 
 
 If the Echo's Kiosk satellite is unavailable the relay hands the turn to `fallback_agent` and the Voice PE answers itself. If the satellite looks available but does not acknowledge the request within four seconds (a Wi-Fi drop), the Voice PE says "Sorry, I couldn't reach the <Echo name>. Please try again."; this needs a text-to-speech engine on the relay pipeline. A request made while the Echo is still speaking interrupts that answer. Empty relay speech makes Home Assistant skip text-to-speech, so the Voice PE stays silent and goes idle. Answers ending in a question may still make the Echo listen for a follow-up.
 
-## Add another Echo
+## Add a standalone Dot (0.14.0)
+
+One Echo Experience entry serves the house. The `area_routing` section of `profiles.json` enables automatic discovery. Its Music Assistant entry and weather entity are shared defaults. Existing standalone profiles and legacy relay inputs keep their assignments. For a display with an area, the registry determines which room an assistant joins. Leave the Kitchen microphones on **Echo Relay**.
+
+1. Add an echo-dot-assist Dot 5 to ESPHome and assign its device to the correct Home Assistant area. Select **Echo Home** as its assistant and enable the desired wake word. This integration leaves those device settings under your control.
+2. Expose the room light group to Assist and assign it to the same area. The `echo_lights` tool picks a single exposed group, or a single exposed light if no group exists. Multiple groups, unknown rooms and missing permissions stop that tool. The shared agent still has general home controls for named devices. The room prompt is guidance for those tools, not a permission boundary.
+3. Assign the native Sonos speaker to the area. The integration matches its hardware ID to the direct Music Assistant player, even if that player has no area. Without a Sonos it checks for a single matching Dot player by factory name and model. Ambiguous outputs leave music unavailable. Use an explicit `screenless: true` profile with the actual satellite, ESPHome device ID, weather, music player and optional `room_light` for exceptions. Such a profile pins its music target.
+4. Verify “What room am I in?”, “Are the lights on?”, “Play Absolute Radio” and “Stop the music” from the Dot. Test at a suitable volume. Dots do not need dashboard views. Their firmware handles finished timer alerts. Kiosk alarm dismissal is specific to the Show.
+
+After the initial install, Home Assistant registry changes refresh discovered profiles, stop ownership and volume ducking without reloading the integration. A Dot's identity follows its device ID when it moves. Keep its satellite on the device's inherited area so the agent and the room tools agree. The `agent.json` prompt uses the device area. For screens without one it reads the configured area via the `display_areas` attribute of `conversation.echo_relay`. If you renamed that entity, update the template in the agent. Both Echo Home and Echo Relay need TTS for local answers.
+
+**Upgrade from the Study trial.** The 0.13.4 live profile pins the Study speaker and generates two unused Study views. Install the new integration and replace that trial profile with the top-level `area_routing` settings in `profiles.json` together. Keeping the explicit Study profile would override discovery. Preserve any later Kitchen edits. Restart Core when idle, then reload the Show's browser. Verify the Kitchen views and relay before adding rooms. Changes to `agent.json` are applied separately in Echo Home.
+
+## Share a screen in any area (0.14.0)
+
+Leave the display out for voice-only use. With `area_routing` enabled, all eligible assistants in an area share its configured screen, timer list, results and music selection. The screen keeps one dashboard path and one screensaver path as Dots join and leave. Each timer runs on the device selected at creation. Moving a Dot does not transfer an existing timer to another speaker.
+
+- **Tablet or browser** — In Settings → Devices & services → Echo Experience → Configure, select the area under **Areas with a dashboard-only screen**. For Study, open `/echo-home/area_study` on the tablet. The equivalent file default is `"tablet_areas": ["study"]` inside `area_routing`. Saved options override that list. The tablet needs a signed-in user with access to every listening satellite. With no assistant assigned, the view remains reserved and access is disabled.
+- **Voice-capable screen** — Add a Kiosk profile under `devices` with its HA `area_id` and `voice_output` as shown below. In Configure, pick that display and choose **Room screen** (`screen`) or **Assistant that heard the request** (`listener`). The saved choice overrides the file. Remove any tablet entry for that area first. Save while timers are idle.
+- **Assistants** — Dot 5 devices join by area automatically. For other assistants, list their entity IDs under `area_routing.assistants`, for example `["assist_satellite.office_voice"]`. A configured display's `input_satellites` also opts those devices in, with the display area used only when unassigned. Check that each device supports Assist timers and speech. An explicit standalone profile reserves its device outside discovery.
+- **Audio** — Use the **Echo Relay** pipeline with TTS on the room microphones to switch outputs through Configure. Screen mode uses the Kiosk's native `vs_show` service and its Echo Home pipeline. Listener mode passes the request to `conversation.echo_home` with the original device ID. Direct **Echo Home** also works for a listener or tablet. Switch that Dot to Echo Relay before selecting screen audio. The integration never changes device pipelines. A plain tablet has no Kiosk voice service and always uses listener audio.
+- **Timers** — When several assistants share a display in listener mode, voice timers ring where the request was heard. For touch timers the card asks which assistant should ring. Use the ringing device to silence its firmware alarm. The runtime pin only applies to the Kiosk voice identities.
+- **Room defaults** — A configured music player takes priority. Automatic music requires one common target for the display. If the room has multiple Dot players and no shared Sonos, specify a player. For a tablet with overrides use a profile such as `{"id":"study_panel","area_id":"study","display_only":true,"music_player":"media_player.study_sonos_2","controls":["light.study"]}` in `devices` instead of selecting the area in the tablet list. Open `/echo-home/study_panel`. Optional `room_light` is still checked for area, Assist exposure and control permission.
+
+## Add another Echo with a display
 
 1. Set up Kiosk Satellite and create a **distinct** Voice Satellite entry for the new physical device. Never assign two Echos to the same satellite or clone the existing Kiosk device identity.
 2. Add a record to `profiles.json`, using the actual IDs from HA. `id`, `satellite` and `device_id` must be unique. Obtain `device_id` from the new Voice Satellite device, not the ESPHome device. Set its Music Assistant player, weather entity, room controls and optional Kiosk entities.
@@ -140,6 +164,8 @@ Example profile (replace all IDs with actual entities):
 ```json
 {
   "id": "bedroom_echo",
+  "area_id": "bedroom",
+  "voice_output": "screen",
   "name": "Bedroom Echo",
   "satellite": "assist_satellite.bedroom_echo",
   "device_id": "VOICE_SATELLITE_DEVICE_ID",

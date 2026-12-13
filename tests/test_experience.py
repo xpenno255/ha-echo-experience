@@ -619,6 +619,7 @@ class SetupTest(unittest.IsolatedAsyncioTestCase):
   from unittest.mock import patch
   self.calls={}
   self.patches=[
+   patch('custom_components.echo_experience.areas.discover',return_value=[]),
    patch.object(module.frontend,'async_register_static_path',AsyncMock(side_effect=lambda hass:self.calls.setdefault('static',True))),
    patch.object(module.frontend,'async_ensure_resource',AsyncMock(side_effect=lambda hass,v:self.calls.setdefault('resource',v))),
    patch.object(module.dashboard,'async_manage',AsyncMock(side_effect=lambda hass,profiles,v,enabled=True:self.calls.setdefault('dashboard',(v,enabled)))),
@@ -634,7 +635,9 @@ class SetupTest(unittest.IsolatedAsyncioTestCase):
   self.admin={};self.issues={}
   for p in self.patches:p.start();self.addCleanup(p.stop)
   self.services={}
-  self.hass=NS(data={},config=NS(path=lambda name:str(Path(__file__).resolve().parents[1]/'profiles.json'),config_dir='/tmp'),async_add_executor_job=AsyncMock(side_effect=lambda f,*a:f(*a)),
+  def config_path(*parts):
+   return str(ROOT/'profiles.json' if parts==('echo_experience.json',) else Path('/tmp',*parts))
+  self.hass=NS(data={},config=NS(path=config_path,config_dir='/tmp'),async_add_executor_job=AsyncMock(side_effect=lambda f,*a:f(*a)),
    bus=NS(async_listen=Mock(return_value=lambda:None),async_fire=Mock()),services=NS(async_register=lambda d,n,h,**k:self.services.__setitem__(n,h),async_remove=lambda d,n:self.services.pop(n,None)),
    config_entries=NS(async_reload=AsyncMock(),async_forward_entry_setups=AsyncMock(),async_unload_platforms=AsyncMock(return_value=True)),states=NS(is_state=Mock(return_value=False),get=Mock()))
   self.unloads=[]
