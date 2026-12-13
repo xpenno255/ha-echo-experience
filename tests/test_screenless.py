@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class RoomTest(IsolatedAsyncioTestCase):
     def setUp(self):
         config = json.loads((ROOT / 'profiles.json').read_text())
+        config.pop('lighting_overrides', None)  # Legacy rooms have no helper.
         config['devices'].append({
             **config.pop('area_routing'), 'id': 'study', 'device_id': 'dev_study', 'screenless': True,
             'satellite': 'assist_satellite.study', 'music_player': 'media_player.study_sonos_2',
@@ -141,6 +142,7 @@ class DiscoveryTest(IsolatedAsyncioTestCase):
         self.enterContext(patch.object(areas.er, 'async_get_effective_area_id', side_effect=lambda h, e: e.area_id))
         self.enterContext(patch.object(ee, 'async_should_expose', return_value=True))
         config = validate_profiles(json.loads((ROOT / 'profiles.json').read_text()))
+        config.pop('lighting_overrides', None)  # Exercise group discovery without a pinned light.
         self.runtime = ee.Experience(self.hass, config)
         self.router = areas.AreaRouter(self.runtime, config['area_routing'])
         self.ma = config['area_routing']['music_assistant_entry']
@@ -333,6 +335,7 @@ class DiscoveryTest(IsolatedAsyncioTestCase):
         from jinja2 import Environment
         from custom_components.echo_experience.conversation import EchoRelayAgent
         raw=json.loads((ROOT/'profiles.json').read_text())
+        raw.pop('lighting_overrides', None)
         raw['devices'].append({
             'id':'study_show','area_id':'study','voice_output':'screen',
             'satellite':'assist_satellite.study_browser','device_id':'browser',

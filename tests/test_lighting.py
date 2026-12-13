@@ -1,0 +1,162 @@
+"""Exercise the Assist tool, including requests from another room."""
+import asyncio
+import json
+from pathlib import Path
+from types import SimpleNamespace as NS
+from unittest import IsolatedAsyncioTestCase
+from unittest.mock import AsyncMock, patch
+
+from homeassistant.components.conversation.chat_log import current_chat_log
+
+import custom_components.echo_experience as ee
+from custom_components.echo_experience import lighting
+
+
+class LightingTest(IsolatedAsyncioTestCase):
+    def setUp(self):
+        config = json.loads((Path(__file__).parents[1] / 'profiles.json').read_text())
+        self.helper = 'input_boolean.study_lights_override'
+        self.states = {}
+        self.entities = {}
+        self.calls = []
+        self.context = NS(user_id=None)
+        self.hass = NS(states=NS(get=self.states.get), services=NS(async_call=self.service),
+                       config_entries=NS(async_entries=lambda _: []))
+        for device, area in [('desk', 'study'), ('second', 'study'), ('other', 'studio'),
+                             ('sofa', 'living_room'), ('bed', 'bedroom'), ('hall', 'hall')]:
+            satellite = 'assist_satellite.' + device
+            config['devices'].append(dict(id=device, screenless=True, device_id=device,
+                area_id=area, satellite=satellite, weather='weather.home', music_player=None))
+            self.entities[satellite] = NS(device_id=device, area_id=area, domain='assist_satellite')
+        self.runtime = ee.Experience(self.hass, ee.room_config(config, {}))
+        self.runtime.lighting_rules['study']['settle_seconds'] = 0
+        for entity, area in [('light.study', 'study'), ('light.studio_lights', 'studio'), (self.helper, None),
+                             ('light.living_room_lights_all', 'living_room'), ('light.bedroom', 'bedroom'),
+                             ('input_boolean.studio_lights_override', None), ('input_boolean.living_room_lights_override', None),
+                             ('input_select.bedroom_lights_mode', 'bedroom'), ('light.hall', 'hall')]:
+            self.add(entity, area)
+        self.states['input_select.bedroom_lights_mode'].attributes['options'] = ['on', 'off', 'reading']
+        registry = NS(entities=self.entities, async_get=self.entities.get)
+        self.enterContext(patch.object(ee.er, 'async_get', return_value=registry))
+        self.enterContext(patch.object(ee.er, 'async_get_effective_area_id', side_effect=lambda h, e: e.area_id))
+        self.exposed = self.enterContext(patch.object(ee, 'async_should_expose', return_value=True))
+        areas = [NS(id=a, name=a.replace('_', ' ').title())
+                 for a in ('study', 'studio', 'kitchen', 'living_room', 'bedroom', 'hall')]
+        self.enterContext(patch.object(lighting.ar, 'async_get', return_value=NS(async_list_areas=lambda: areas)))
+
+    def add(self, entity, area):
+        self.entities[entity] = NS(entity_id=entity, area_id=area, disabled_by=None,
+                                   domain=entity.split('.')[0], platform='group')
+        self.states[entity] = NS(state='off', attributes={})
+
+    async def service(self, domain, service, data, *, blocking, context):
+        self.assertTrue(blocking)
+        self.assertIs(context, self.context)
+        entity = data['entity_id']
+        self.calls.append((entity, service, data.get('brightness_pct')))
+        await asyncio.sleep(0)
+        self.states[entity].state = data.get('option', service.removeprefix('turn_'))
+        if entity == self.helper:
+            # The motion automation reapplies off when the room is vacant.
+            self.states['light.study'].state = 'off'
+
+    async def ask(self, action, text='Turn off the lights', device='desk', error=False, **args):
+        ctx = NS(device_id=device, context=self.context)
+        api = await ee.ExperienceAPI(self.hass, self.runtime).async_get_api_instance(ctx)
+        tool = next(t for t in api.tools if t.name == 'echo_lights')
+        with current_chat_log.set(NS(content=[NS(role='user', content=text)])):
+            data, failed = await tool.run(NS(tool_args=dict(action=action, **args)), ctx)
+        self.assertEqual(failed, error, data)
+
+    async def test_off_when_dark_repeated_then_brightness_from_another_dot(self):
+        await self.ask('off')
+        self.assertEqual(self.states[self.helper].state, 'on')
+        await self.ask('off')
+        await self.ask('on', 'Set lights to 50%', 'second', brightness_pct=50)
+        self.assertEqual(self.calls, [(self.helper, 'turn_on', None), ('light.study', 'turn_off', None),
+            ('light.study', 'turn_off', None), (self.helper, 'turn_off', None), ('light.study', 'turn_on', 50)])
+        self.assertEqual(self.states[self.helper].state, 'off')
+        self.assertEqual(self.states['light.study'].state, 'on')
+
+    async def test_named_room_requires_utterance_and_uses_target_helper(self):
+        await self.ask('off', 'Turn the Study lights off', 'other', room='study')
+        self.assertEqual([x[0] for x in self.calls], [self.helper, 'light.study'])
+        await self.ask('on', 'Turn on the lights in the Study', 'other')
+        self.assertEqual(self.states[self.helper].state, 'off')
+        self.calls.clear()
+        await self.ask('off', device='other', room='study', error=True)
+        await self.ask('off', 'Turn off the lights so I can study', 'other', error=True)
+        await self.ask('on', 'Are the lights on?', error=True)
+        await self.ask('on', 'Turn on the Studio and Study lights', error=True)
+        await self.ask('on', 'Turn on the Kitchen lights', error=True)
+        self.assertFalse(self.calls)
+        await self.ask('off', device='hall')
+        self.assertEqual(self.calls, [('light.hall', 'turn_off', None)])
+
+    async def test_local_off_and_named_brightness_use_same_room_override(self):
+        for device, area, light in [('sofa', 'living_room', 'light.living_room_lights_all'),
+                                    ('other', 'studio', 'light.studio_lights')]:
+            with self.subTest(area=area):
+                self.calls.clear()
+                helper = f'input_boolean.{area}_lights_override'
+                await self.ask('off', device=device)
+                self.assertEqual(self.states[helper].state, 'on')
+                await self.ask('on', f"Set the {area.replace('_', ' ')} lights to 40%", room=area, brightness_pct=40)
+                self.assertEqual(self.calls, [(helper, 'turn_on', None), (light, 'turn_off', None),
+                                              (helper, 'turn_off', None), (light, 'turn_on', 40)])
+
+    async def test_bedroom_uses_mode_and_preserves_reading_until_off(self):
+        mode = self.states['input_select.bedroom_lights_mode']
+        mode.state = 'reading'
+        await self.ask('on', 'Dim the lights', 'bed', brightness_pct=35)
+        self.assertEqual(mode.state, 'reading')
+        await self.ask('off', 'Turn off the Bedroom lights', room='bedroom')
+        self.assertEqual(mode.state, 'off')
+        await self.ask('on', 'Turn on the lights', 'bed')
+        self.assertEqual((mode.state, self.states['light.bedroom'].state), ('on', 'on'))
+        self.assertEqual({c[0] for c in self.calls}, {'light.bedroom', 'input_select.bedroom_lights_mode'})
+
+    async def test_preflight_blocks_partial_changes(self):
+        self.states[self.helper].state = 'unavailable'
+        await self.ask('off', error=True)
+        self.states[self.helper].state = 'off'
+        self.entities[self.helper].area_id = 'studio'
+        await self.ask('off', error=True)
+        self.entities[self.helper].area_id = None
+        self.exposed.return_value = False
+        await self.ask('off', error=True)
+        self.exposed.return_value = True
+        self.context.user_id = 'limited'
+        user = NS(permissions=NS(check_entity=lambda entity, policy: entity != self.helper))
+        self.hass.auth = NS(async_get_user=AsyncMock(return_value=user))
+        await self.ask('off', error=True)
+        self.assertFalse(self.calls)
+
+    async def test_helper_write_must_take_effect(self):
+        self.hass.services.async_call = AsyncMock()
+        await self.ask('off', error=True)
+        self.assertEqual(self.hass.services.async_call.await_count, 1)
+
+    async def test_simultaneous_commands_are_serialized_by_area(self):
+        await asyncio.gather(self.ask('off'), self.ask('on', 'Turn on the lights', 'second'))
+        self.assertEqual([x[1] for x in self.calls], ['turn_on', 'turn_off', 'turn_off', 'turn_on'])
+
+    async def test_selector_modes_preserve_reading_and_zero_means_off(self):
+        mode = 'input_select.study_mode'
+        self.add(mode, 'study')
+        self.states[mode].attributes['options'] = ['reading', 'normal', 'off']
+        self.runtime.lighting_rules['study'].update(helper=mode, off_mode='off', on_mode='normal')
+        await self.ask('on', 'Turn on the lights')
+        self.assertEqual(self.states[mode].state, 'normal')
+        self.states[mode].state = 'reading'
+        await self.ask('on', 'Dim the lights', brightness_pct=32)
+        self.assertEqual(self.states[mode].state, 'reading')
+        await self.ask('on', 'Set lights to zero percent', brightness_pct=0)
+        self.assertEqual(self.states[mode].state, 'off')
+        self.assertEqual(self.states['light.study'].state, 'off')
+
+    def test_invalid_config(self):
+        for rules in [[], {'study': {'helper': 'switch.study'}}, {'study': {'helper': 'input_select.mode'}},
+                      {'study': {'settle_seconds': -1}}, {'study': {}, 'studio': {'helper': self.helper}}]:
+            with self.subTest(rules=rules), self.assertRaises(ValueError):
+                ee.lighting_rules({'lighting_overrides': rules})

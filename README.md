@@ -137,6 +137,28 @@ After the initial install, Home Assistant registry changes refresh discovered pr
 
 **Upgrade from the Study trial.** The 0.13.4 live profile pins the Study speaker and generates two unused Study views. Install the new integration and replace that trial profile with the top-level `area_routing` settings in `profiles.json` together. Keeping the explicit Study profile would override discovery. Preserve any later Kitchen edits. Restart Core when idle, then reload the Show's browser. Verify the Kitchen views and relay before adding rooms. Changes to `agent.json` are applied separately in Echo Home.
 
+## Voice overrides for motion lighting (0.15.0)
+
+Add `lighting_overrides` alongside `devices` in `echo_experience.json`. Each key is a Home Assistant area ID. This example enables one room.
+
+```json
+{
+  "lighting_overrides": {
+    "study": {"light": "light.study"}
+  }
+}
+```
+
+The full `profiles.json` enables the Study, Studio, Living Room and Bedroom. The Living Room allows two seconds for its delayed scene. The Bedroom uses its mode selector without a delay because its motion automation does not trigger on mode changes. The Kitchen retains direct light control and its existing sunrise and sunset schedule.
+
+- The helper defaults to `input_boolean.<area_id>_lights_override`. Set `helper` for a different ID. Each room needs its own helper. An assigned helper must belong to the target area. Omit `light` to use the usual single exposed room group or light.
+- Voice off (including 0%) sets the boolean on, even if the light is already off. On or positive brightness clears it. Motion, vacancy, status questions and dashboard actions do not write this helper through Echo Experience.
+- A mode-based room can use e.g. `{"helper":"input_select.bedroom_lights_mode","off_mode":"off","on_mode":"on"}`. On only replaces the off mode. Existing automations can still change a selector, so a scheduled mode change can end an override. Use a dedicated boolean in the room automation if off must persist across schedules.
+- When an on request releases a helper, `settle_seconds` (default 0.8, range 0-10) gives the room automation time to apply its scene before the final light command. Allow for delayed scene resends. If a later light command fails, check the helper as it may already have changed.
+- Restart Core for the Python update. Subsequent file-only changes need an Echo Experience reload when timers are idle. Apply the matching `agent.json` prompt separately. For named rooms, say the HA area name as in “turn off the Study lights” or “turn on the lights in the Study”. Only commands through `echo_lights` update the override. Individual lamps, general service calls and other agents bypass it.
+
+Check a new area by saying “turn off the lights”, confirming its helper, letting occupancy clear and walking back in. The room should stay dark. Say “turn on the lights” and check that motion control resumes. Also test a percentage with the override active.
+
 ## Share a screen in any area (0.14.0)
 
 Leave the display out for voice-only use. With `area_routing` enabled, all eligible assistants in an area share its configured screen, timer list, results and music selection. The screen keeps one dashboard path and one screensaver path as Dots join and leave. Each timer runs on the device selected at creation. Moving a Dot does not transfer an existing timer to another speaker.

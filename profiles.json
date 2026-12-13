@@ -64,6 +64,18 @@
       }
     }
   ],
+  "lighting_overrides": {
+    "study": {"light": "light.study"},
+    "living_room": {"light": "light.living_room_lights_all", "settle_seconds": 2},
+    "studio": {"light": "light.studio_lights"},
+    "bedroom": {
+      "light": "light.bedroom",
+      "helper": "input_select.bedroom_lights_mode",
+      "off_mode": "off",
+      "on_mode": "on",
+      "settle_seconds": 0
+    }
+  },
   "area_routing": {
     "assistants": [],
     "tablet_areas": [],

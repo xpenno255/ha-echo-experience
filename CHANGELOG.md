@@ -1,5 +1,11 @@
 # Changes
 
+## 0.15.0 - Voice overrides for motion lighting
+
+- Opt in by area with `lighting_overrides`. Voice off sets the room's motion override even if the lights are already off. On or positive brightness releases it. The sample configuration enables the Study, Living Room, Studio and Bedroom.
+- An explicitly named room must match the spoken request, an enabled area and an Assist-exposed light. The calling user needs control of both the light and the helper.
+- Restart Core once after installing the integration. Apply the matching Echo Home prompt for named room support. Existing configurations without overrides keep direct light control.
+
 ## 0.14.0 - Room assistants and optional shared displays
 
 - Optional `area_routing` discovers hassmic Echo Dot 5 satellites and follows Home Assistant area changes. Add other Assist satellites to `assistants`. Each room can have one shared display, with the Kitchen Show keeping its original paths and Sonos group.

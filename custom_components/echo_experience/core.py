@@ -51,7 +51,38 @@ def room_config(config, options):
                 p['voice_output']=choice
     return validate_profiles(config)
 
+def lighting_rules(config):
+    """An area opts in once, independently of its displays and listening devices."""
+    rules = config.get('lighting_overrides', {})
+    if not isinstance(rules, dict):
+        raise ValueError('Invalid lighting overrides')
+    result = {}
+    helpers = set()
+    for area, rule in rules.items():
+        if not isinstance(area, str) or not re.fullmatch(r'[a-z0-9_]+', area) or not isinstance(rule, dict):
+            raise ValueError('Invalid lighting area')
+        helper = rule.get('helper', f'input_boolean.{area}_lights_override')
+        if (not isinstance(helper, str) or not re.fullmatch(r'input_(boolean|select)\.[a-z0-9_]+', helper)
+                or helper in helpers):
+            raise ValueError('Invalid or shared lighting helper')
+        helpers.add(helper)
+        allowed = {'helper', 'settle_seconds', 'light'}
+        if helper.startswith('input_select.'):
+            allowed |= {'off_mode', 'on_mode'}
+            if (not all(isinstance(rule.get(k), str) and rule[k].strip() for k in ('off_mode', 'on_mode'))
+                    or rule['off_mode'] == rule['on_mode']):
+                raise ValueError('Lighting modes must be distinct')
+        if 'light' in rule and not (isinstance(rule['light'], str) and re.fullmatch(r'light\.[a-z0-9_]+', rule['light'])):
+            raise ValueError('Invalid override light')
+        delay = rule.get('settle_seconds', 0.8)
+        if (rule.keys() - allowed or isinstance(delay, bool) or not isinstance(delay, (float, int))
+                or not 0 <= delay <= 10):
+            raise ValueError('Invalid lighting override settings')
+        result[area] = {**rule, 'helper': helper, 'settle_seconds': delay}
+    return result
+
 def validate_profiles(config):
+    lighting_rules(config)
     profiles=config.setdefault('devices', [])
     routing=config.get('area_routing')
     if routing is not None and (not isinstance(routing,dict) or not routing.get('music_assistant_entry')

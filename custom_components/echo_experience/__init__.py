@@ -30,7 +30,8 @@ from .timer_bridge import Timers, settle
 from .relay import WakeCue
 from .handoff import WakeHandoff
 from .areas import AreaRouter
-from .core import room_config
+from .core import room_config, lighting_rules
+from . import lighting
 
 DOMAIN='echo_experience'
 EVENT='echo_experience_update'
@@ -133,6 +134,7 @@ class Experience:
         self.results={}
         self.forecasts={}
         self.locks={}
+        self.lighting_rules=lighting_rules(config)
         self.music_players={}
         self.music_catalog_cache={}
         self.ringing={}
@@ -623,8 +625,7 @@ class Experience:
             # Playback still goes ahead; the result reports the queue's real shuffle state.
             _LOGGER.warning('Could not set shuffle on %s',entity_id,exc_info=True)
 
-    async def room_lights(self,p,args,context,origin):
-        """The room comes from the asking satellite. The model cannot supply an entity or area."""
+    def light_origin(self,p,origin):
         ident=match_identity(p,device_id=origin)
         if not ident or self.profile(p['id'])!=p:
             raise ValueError('No room light for this satellite')
@@ -637,8 +638,13 @@ class Experience:
             if area and area!=p['area_id']:raise ValueError('This satellite is assigned to another room')
             area=p['area_id']
         if not area:raise ValueError('Assign this satellite to a room')
-        if p.get('room_light'):
-            light=registry.async_get(p['room_light'])
+        if p.get('area_id') and p['area_id']!=area:raise ValueError('This satellite has moved')
+        return area
+
+    def resolve_light(self,area,pinned):
+        registry=er.async_get(self.hass)
+        if pinned:
+            light=registry.async_get(pinned)
         else:
             matches=[e for e in registry.entities.values() if e.domain=='light' and not e.disabled_by
                      and er.async_get_effective_area_id(self.hass,e)==area and async_should_expose(self.hass,'conversation',e.entity_id)]
@@ -646,22 +652,47 @@ class Experience:
             if groups:matches=groups
             if len(matches)!=1:raise ValueError('Name the light to control in this room')
             light=matches[0]
-        if not light or area!=er.async_get_effective_area_id(self.hass,light):
+        if not light or getattr(light,'disabled_by',None) or area!=er.async_get_effective_area_id(self.hass,light):
             raise ValueError('The satellite and light must be in the same area')
         if not async_should_expose(self.hass,'conversation',light.entity_id):
             raise ValueError('This light is not exposed to Assist')
-        if context and context.user_id:
-            user=await self.hass.auth.async_get_user(context.user_id)
-            if not user or not user.permissions.check_entity(light.entity_id,POLICY_CONTROL):
-                raise ValueError('No permission to control this light')
         state=self.hass.states.get(light.entity_id)
         if not state or state.state in ('unknown','unavailable'):
             raise ValueError('The room lights are unavailable')
-        data={'entity_id':light.entity_id}
-        service={'on':'turn_on','off':'turn_off'}[args['action']]
-        if 'brightness_pct' in args and service=='turn_on':data['brightness_pct']=args['brightness_pct']
-        await self.hass.services.async_call('light',service,data,blocking=True,context=context)
-        return {'status':'request_accepted','entity_id':light.entity_id,'service':service}
+        return light.entity_id
+
+    async def room_lights(self,p,args,context,origin):
+        local=self.light_origin(p,origin)
+        area=lighting.target_area(self.hass,self.lighting_rules,local,args.get('room'),user_said())
+        rule=self.lighting_rules.get(area)
+        pinned=p.get('room_light') if local==area else None
+        if rule:
+            pins={q['room_light'] for q in self.profiles if q.get('area_id')==area and q.get('room_light')}
+            if rule.get('light'):pins.add(rule['light'])
+            if pinned:pins.add(pinned)
+            if len(pins)>1:raise ValueError('Conflicting room lights')
+            pinned=next(iter(pins),None)
+        action='off' if args.get('brightness_pct')==0 else args['action']
+        service={'on':'turn_on','off':'turn_off'}[action]
+        async with self.locks.setdefault('lights:'+area,asyncio.Lock()):
+            light=self.resolve_light(area,pinned)
+            if context and context.user_id:
+                user=await self.hass.auth.async_get_user(context.user_id)
+                if not user or not user.permissions.check_entity(light,POLICY_CONTROL):
+                    raise ValueError('No permission to control this light')
+                if rule and not user.permissions.check_entity(rule['helper'],POLICY_CONTROL):
+                    raise ValueError('No permission to control the lighting override')
+            def check_route():
+                if self.light_origin(p,origin)!=local or self.resolve_light(area,pinned)!=light:
+                    raise ValueError('Room changed, please try again')
+            check_route()
+            if rule:
+                await lighting.set_override(self.hass,area,rule,action,context)
+                check_route()
+            data={'entity_id':light}
+            if 'brightness_pct' in args and action=='on':data['brightness_pct']=args['brightness_pct']
+            await self.hass.services.async_call('light',service,data,blocking=True,context=context)
+            return {'status':'request_accepted','entity_id':light,'service':service}
 
     async def execute(self,p,action,args,context=None,origin=None):
         if p.get('voice_output') and (self.profile(p['id'])!=p or (origin and origin not in device_ids(p))):
@@ -893,9 +924,13 @@ class ExperienceAPI(llm.API):
             if not p['music_player']:
                 tools=[t for t in tools if t.name!='echo_music']
             if p.get('screenless') or p.get('room_light') or p.get('voice_output'):
-                tools.append(ActionTool(self.runtime,p,'echo_lights',
-                    'Control the lights here when no room is named. Use for lights on, lights off or brightness in this room only. Never use for a question or another room.',
-                    {vol.Required('action'):vol.In(['on','off']),vol.Optional('brightness_pct'):vol.All(vol.Coerce(int),vol.Range(min=1,max=100))}))
+                schema={vol.Required('action'):vol.In(['on','off']),vol.Optional('brightness_pct'):vol.All(vol.Coerce(int),vol.Range(min=0,max=100))}
+                description='Control the lights here for on, off or brightness. Never use for questions. Omit room for local commands.'
+                if self.runtime.lighting_rules:
+                    rooms=list(self.runtime.lighting_rules)
+                    schema[vol.Optional('room')]=vol.In(rooms)
+                    description+=' For an explicitly named room in this list use its room ID: '+', '.join(rooms)+'.'
+                tools.append(ActionTool(self.runtime,p,'echo_lights',description,schema))
             if not p.get('screenless'):
                 tools.append(ActionTool(self.runtime,p,'echo_show','Open a view on THIS Echo when asked to show the home screen, timers, music, weather, guides or home controls.',{vol.Required('view'):vol.In(VIEWS)}))
         return llm.APIInstance(api=self,api_prompt='Use Echo tools for this satellite\'s weather, music and conversions. Use echo_timer for timers and native Assist intents for home commands. A finished timer whose alarm is sounding is listed under ringing, not timers: for stop, dismiss, silence or cancel while it rings use echo_timer operation cancel or dismiss (naming it if given) and confirm only when the result status is dismissed. Use echo_guide for appliance instructions. Never substitute guessed manual instructions or forecast data.',llm_context=context,tools=tools)
