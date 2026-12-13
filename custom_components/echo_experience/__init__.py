@@ -31,7 +31,7 @@ from .relay import WakeCue
 from .handoff import WakeHandoff
 from .areas import AreaRouter
 from .core import room_config, lighting_rules
-from . import lighting
+from . import lighting, power
 
 DOMAIN='echo_experience'
 EVENT='echo_experience_update'
@@ -135,6 +135,8 @@ class Experience:
         self.forecasts={}
         self.locks={}
         self.lighting_rules=lighting_rules(config)
+        self.televisions=config.get('televisions',{})
+        self.christmas_light=config.get('christmas_light')
         self.music_players={}
         self.music_catalog_cache={}
         self.ringing={}
@@ -625,19 +627,19 @@ class Experience:
             # Playback still goes ahead; the result reports the queue's real shuffle state.
             _LOGGER.warning('Could not set shuffle on %s',entity_id,exc_info=True)
 
-    def light_origin(self,p,origin):
+    def voice_area(self,p,origin,*,require_area=True):
         ident=match_identity(p,device_id=origin)
         if not ident or self.profile(p['id'])!=p:
-            raise ValueError('No room light for this satellite')
+            raise ValueError('Unknown satellite or room')
         registry=er.async_get(self.hass)
         satellite=registry.async_get(ident['satellite'])
         if not satellite or satellite.device_id!=origin:
-            raise ValueError('Check the room light and satellite in Home Assistant')
+            raise ValueError('Check the satellite in Home Assistant')
         area=er.async_get_effective_area_id(self.hass,satellite)
         if p.get('voice_output'):
             if area and area!=p['area_id']:raise ValueError('This satellite is assigned to another room')
             area=p['area_id']
-        if not area:raise ValueError('Assign this satellite to a room')
+        if require_area and not area:raise ValueError('Assign this satellite to a room')
         if p.get('area_id') and p['area_id']!=area:raise ValueError('This satellite has moved')
         return area
 
@@ -661,9 +663,29 @@ class Experience:
             raise ValueError('The room lights are unavailable')
         return light.entity_id
 
+    async def device_power(self,p,context,origin):
+        text=user_said()
+        local=self.voice_area(p,origin,require_area=False)
+        entity,action=power.resolve(self.hass,self.televisions,self.christmas_light,local,text)
+        if context and context.user_id:
+            user=await self.hass.auth.async_get_user(context.user_id)
+            if not user or not user.permissions.check_entity(entity,POLICY_CONTROL):
+                raise ValueError('No permission to control this device')
+            if self.voice_area(p,origin,require_area=False)!=local or power.resolve(self.hass,self.televisions,self.christmas_light,local,text)!=(entity,action):
+                raise ValueError('Room changed, please try again')
+        if not async_should_expose(self.hass,'conversation',entity):
+            raise ValueError('This device is not exposed to Assist')
+        power.check_target(self.hass,entity,action)
+        service='turn_'+action
+        await self.hass.services.async_call(entity.split('.')[0],service,{'entity_id':entity},blocking=True,context=context)
+        return {'status':'request_accepted','entity_id':entity,'service':service}
+
     async def room_lights(self,p,args,context,origin):
-        local=self.light_origin(p,origin)
-        area=lighting.target_area(self.hass,self.lighting_rules,local,args.get('room'),user_said())
+        text=user_said()
+        if self.christmas_light and power.TREE.search(power.normalize(text)):
+            return await self.device_power(p,context,origin)
+        local=self.voice_area(p,origin)
+        area=lighting.target_area(self.hass,self.lighting_rules,local,args.get('room'),text)
         rule=self.lighting_rules.get(area)
         pinned=p.get('room_light') if local==area else None
         if rule:
@@ -683,7 +705,7 @@ class Experience:
                 if rule and not user.permissions.check_entity(rule['helper'],POLICY_CONTROL):
                     raise ValueError('No permission to control the lighting override')
             def check_route():
-                if self.light_origin(p,origin)!=local or self.resolve_light(area,pinned)!=light:
+                if self.voice_area(p,origin)!=local or self.resolve_light(area,pinned)!=light:
                     raise ValueError('Room changed, please try again')
             check_route()
             if rule:
@@ -697,6 +719,7 @@ class Experience:
     async def execute(self,p,action,args,context=None,origin=None):
         if p.get('voice_output') and (self.profile(p['id'])!=p or (origin and origin not in device_ids(p))):
             raise ValueError('Room changed, please try again')
+        if action=='power':return await self.device_power(p,context,origin)
         if action=='lights':return await self.room_lights(p,args,context,origin)
         if action=='weather':return await self.weather(p,args)
         if action=='music':return await self.music(p,args,context)
@@ -923,6 +946,10 @@ class ExperienceAPI(llm.API):
             ])
             if not p['music_player']:
                 tools=[t for t in tools if t.name!='echo_music']
+            if self.runtime.televisions or self.runtime.christmas_light:
+                tools.append(ActionTool(self.runtime,p,'echo_power',
+                    'Turn a TV or Christmas lights (Xmas lights, Christmas tree lights, Xmas tree lights) on or off. '
+                    'Use for local and named TVs. The spoken request supplies the action and target. No arguments. Never for questions.',{}))
             if p.get('screenless') or p.get('room_light') or p.get('voice_output'):
                 schema={vol.Required('action'):vol.In(['on','off']),vol.Optional('brightness_pct'):vol.All(vol.Coerce(int),vol.Range(min=0,max=100))}
                 description='Control the lights here for on, off or brightness. Never use for questions. Omit room for local commands.'

@@ -83,6 +83,16 @@ def lighting_rules(config):
 
 def validate_profiles(config):
     lighting_rules(config)
+    televisions = config.get('televisions', {})
+    if not isinstance(televisions, dict):
+        raise ValueError('Invalid televisions')
+    for entity, names in televisions.items():
+        if (not isinstance(entity, str) or not re.fullmatch(r'media_player\.[a-z0-9_]+', entity)
+                or not isinstance(names, list) or not all(isinstance(n, str) and n.strip() for n in names)):
+            raise ValueError('Each television needs a media player and a list of names')
+    if 'christmas_light' in config and not (isinstance(config['christmas_light'], str)
+            and re.fullmatch(r'light\.[a-z0-9_]+', config['christmas_light'])):
+        raise ValueError('Invalid Christmas light')
     profiles=config.setdefault('devices', [])
     routing=config.get('area_routing')
     if routing is not None and (not isinstance(routing,dict) or not routing.get('music_assistant_entry')

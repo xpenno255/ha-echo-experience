@@ -64,6 +64,11 @@
       }
     }
   ],
+  "televisions": {
+    "media_player.study_tv": ["Samsung TV", "Samsung", "Frame TV", "The Frame"],
+    "media_player.lg_webos_smart_tv": ["LG TV", "LG", "LG Smart TV", "LG webOS TV", "LG OLED TV"]
+  },
+  "christmas_light": "light.govee_xmas_tree_lights",
   "lighting_overrides": {
     "study": {"light": "light.study"},
     "living_room": {"light": "light.living_room_lights_all", "settle_seconds": 2},

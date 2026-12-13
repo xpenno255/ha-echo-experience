@@ -137,6 +137,17 @@ After the initial install, Home Assistant registry changes refresh discovered pr
 
 **Upgrade from the Study trial.** The 0.13.4 live profile pins the Study speaker and generates two unused Study views. Install the new integration and replace that trial profile with the top-level `area_routing` settings in `profiles.json` together. Keeping the explicit Study profile would override discovery. Preserve any later Kitchen edits. Restart Core when idle, then reload the Show's browser. Verify the Kitchen views and relay before adding rooms. Changes to `agent.json` are applied separately in Echo Home.
 
+## TV power and Christmas lights (0.16.1)
+
+`profiles.json` lists native TV media players in `televisions`, with additional spoken names for each one. Assign each TV to its Home Assistant area, expose it to Assist and verify that it supports both turn-on and turn-off actions. Use the matching Echo Home prompt in `agent.json`.
+
+- "Turn off the TV" uses the listening Echo's area. A missing or ambiguous local TV requires a name. A paired screen uses its configured area.
+- Conversational requests work for both TVs and Christmas lights. Try "I'd like to turn on Christmas lights", "Can we put the TV on?" or "Would you mind switching off the Study TV?"
+- "Turn on the Study TV", "switch the LG TV off" and "turn on the television in the Living Room" use the named TV from any registered Echo. The tool checks the original request, current area assignments, Assist exposure and control permission.
+- "Xmas lights", "Xmas tree lights", "Christmas lights" and "Christmas tree lights" share the single `christmas_light` entity from the Govee local integration. Add these names as Assist aliases as well. The tree bypasses room motion overrides. Existing automations that follow its state still control their festive plugs.
+
+An accepted power request only confirms that Home Assistant accepted the service call. Check wake from standby separately. For this setup the Samsung needs a turn-on automation and the LG blueprint needs a configured Wake-on-LAN button or custom action. Keep hardware addresses in Home Assistant.
+
 ## Voice overrides for motion lighting (0.15.0)
 
 Add `lighting_overrides` alongside `devices` in `echo_experience.json`. Each key is a Home Assistant area ID. This example enables one room.

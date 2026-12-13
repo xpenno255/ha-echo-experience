@@ -1,5 +1,16 @@
 # Changes
 
+## 0.16.1 - Conversational power requests
+
+- TV and Christmas light commands now accept "I'd like to", "can we", "let's", "would you mind" and "put the lights on" phrasing. The complete target still has to match one device.
+- Restart Core after installing the Python update. Existing 0.16.0 profiles and the Echo Home prompt stay the same.
+
+## 0.16.0 - TV power and Christmas lights
+
+- Ask for the TV in the listening Echo's area or name a configured TV from any Echo. Ambiguous and unmatched requests through `echo_power` stop without selecting a player.
+- Xmas lights, Xmas tree lights and both Christmas spellings target the configured local Govee light independently of the room motion override.
+- Install the matching profiles and Echo Home prompt. Expose the native TV entities and local light to Assist and check each TV's Home Assistant turn-on action. Restart Core for the Python update.
+
 ## 0.15.0 - Voice overrides for motion lighting
 
 - Opt in by area with `lighting_overrides`. Voice off sets the room's motion override even if the lights are already off. On or positive brightness releases it. The sample configuration enables the Study, Living Room, Studio and Bedroom.
