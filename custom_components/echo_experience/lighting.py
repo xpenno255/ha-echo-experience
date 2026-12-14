@@ -47,6 +47,41 @@ def helper_state(hass, area, rule):
     return state.state
 
 
+def check_automation(hass, area, rule, light):
+    """Check the configured controller before changing a mode or sending a request."""
+    automation = rule.get('automation')
+    if not automation:
+        return
+    entry = er.async_get(hass).async_get(automation)
+    state = hass.states.get(automation)
+    if (rule['light'] != light or not entry or entry.disabled_by
+            or er.async_get_effective_area_id(hass, entry) not in (None, area)
+            or not state or state.state != 'on'):
+        raise ValueError('Check the room lighting automation and its area')
+
+
+async def apply(hass, area, rule, entity, action, brightness, context, check_route):
+    """Give one controller ownership of the room scene and vacancy delay."""
+    if rule:
+        check_automation(hass, area, rule, entity)
+        await set_override(hass, area, rule, action, context)
+        check_route()
+        check_automation(hass, area, rule, entity)
+    data = {'entity_id': entity}
+    if action == 'on' and brightness is not None:
+        data['brightness_pct'] = brightness
+    if rule and rule.get('automation'):
+        # A restart-mode automation can stay active throughout its vacancy delay.
+        await hass.services.async_call('automation', 'trigger', {
+            'entity_id': rule['automation'], 'skip_condition': False,
+            'variables': {'echo_lights': {**data, 'action': action}},
+        }, blocking=False, context=context)
+        return 'automation.trigger'
+    service = 'turn_' + action
+    await hass.services.async_call(entity.split('.')[0], service, data, blocking=True, context=context)
+    return service
+
+
 async def set_override(hass, area, rule, action, context):
     """An override change can itself launch a scene, even with the room vacant."""
     current = helper_state(hass, area, rule)

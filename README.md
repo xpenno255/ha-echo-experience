@@ -172,15 +172,26 @@ Add `lighting_overrides` alongside `devices` in `echo_experience.json`. Each key
 }
 ```
 
-The full `profiles.json` enables the Study, Studio, Living Room and Bedroom. The Living Room allows two seconds for its delayed scene. The Bedroom uses its mode selector without a delay because its motion automation does not trigger on mode changes. The Kitchen retains direct light control and its existing sunrise and sunset schedule.
+The full `profiles.json` delegates the Study, Studio, Living Room and Bedroom to their lighting automations. The Living Room allows two seconds for its delayed scene. The Kitchen retains direct light control and its existing sunrise and sunset schedule.
 
 - The helper defaults to `input_boolean.<area_id>_lights_override`. Set `helper` for a different ID. Each room needs its own helper. An assigned helper must belong to the target area. Omit `light` to use the usual single exposed room group or light.
 - Voice off (including 0%) sets the boolean on, even if the light is already off. On or positive brightness clears it. Motion, vacancy, status questions and dashboard actions do not write this helper through Echo Experience.
 - A mode-based room can use e.g. `{"helper":"input_select.bedroom_lights_mode","off_mode":"off","on_mode":"on"}`. On only replaces the off mode. Existing automations can still change a selector, so a scheduled mode change can end an override. Use a dedicated boolean in the room automation if off must persist across schedules.
 - When an on request releases a helper, `settle_seconds` (default 0.8, range 0-10) gives the room automation time to apply its scene before the final light command. Allow for delayed scene resends. If a later light command fails, check the helper as it may already have changed.
-- Restart Core for the Python update. Subsequent file-only changes need an Echo Experience reload when timers are idle. Apply the matching `agent.json` prompt separately. For named rooms, say the HA area name as in “turn off the Study lights” or “turn on the lights in the Study”. Only commands through `echo_lights` update the override. Individual lamps, general service calls and other agents bypass it.
+- Restart Core for the Python update. Subsequent profile changes need an Echo Experience reload when timers are idle. Apply the matching `agent.json` prompt separately. For named rooms, say the HA area name as in “turn off the Study lights” or “turn on the lights in the Study”. Both `echo_lights` and `echo_power` honour the override for a configured room group. Individual lamps, general service calls and other agents bypass it.
 
 Check a new area by saying “turn off the lights”, confirming its helper, letting occupancy clear and walking back in. The room should stay dark. Say “turn on the lights” and check that motion control resumes. Also test a percentage with the override active.
+
+### Automation-controlled lighting (0.18.0)
+
+Set `automation` alongside a pinned `light` in a room's override rule to delegate group commands. Update the existing automation first. The supplied Bedroom example is in `automations/bedroom_lights.yaml`. Keep its existing Home Assistant ID and do not install a duplicate. Each room needs its own enabled automation. A disabled or unavailable controller blocks the request before the mode changes.
+
+- For the Study and Studio, install `automations/room_lighting.yaml` as `blueprints/automation/xpenno255/room_lighting.yaml` first. Update the existing automations from `automations/study_lights.yaml` and `automations/studio_lights.yaml`. The optional `voice_light` input matches the pinned light. The Study keeps its 60-second delay and holiday replay. The Studio uses 15 seconds and its off scene.
+- In the Living Room, update `automations/living_room_lights_vacancy_off.yaml` and `automations/living_room_lights_apply_mode.yaml` together. Voice commands send the `echo_experience_living_room_lights` event to restart or cancel the same 60-second countdown used for occupancy. The controller preserves TV and movie scenes. Dimming affects the main and Govee lights. Explicit off also includes the cabinet strip.
+
+After applying the helper, Echo Experience calls `automation.trigger` with conditions enabled and an `echo_lights` variable containing `entity_id`, `action` and optional `brightness_pct`. It returns once the request is dispatched. The automation owns the lights and timeout. A normal Bedroom request activates the same scene as motion. A percentage sets brightness directly within the automation. In normal mode, vacancy or a voice-on request while vacant starts a 30-second delay. Occupancy or a new request restarts the automation, cancelling any previous delay. Reading mode stays on and manual off still blocks motion. Individual lamps keep their normal direct controls.
+
+Keep the `automated_lights` area list in the Echo Home prompt aligned with the delegated rooms. This removes direct light service examples for those assistants. Check both “turn on the lights” and “turn on the Bedroom lights” through the actual Assist pipeline. Confirm a new automation trace with `echo_lights` in the variables for each command. A voice reply or a successful light change alone cannot confirm the automation ran.
 
 ## Share a screen in any area (0.14.0)
 

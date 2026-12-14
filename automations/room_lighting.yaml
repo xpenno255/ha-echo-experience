@@ -1,0 +1,765 @@
+blueprint:
+  name: Room Lighting Controller
+  domain: automation
+  description: >-
+    One controller per room. It is the only thing that drives the room's lights.
+
+
+    HOW IT WORKS
+
+    - The mode helper holds what the room should be doing (normal, evening, off ...).
+    Each mode has a scene for when the room is occupied and, optionally, a scene for
+    when it is empty. A mode with no scene means lights off.
+
+    - Remote buttons, sun events and clock rules only set the mode. Anything else
+    (dashboards, voice, other automations) can set the mode helper too.
+
+    - The override switch forces the room off. Turning it off again re-syncs the
+    room to its current mode and occupancy. A remote press for a mode that has a
+    scene also clears the override.
+
+    - In holiday mode, a room with a replay sensor follows that sensor instead of
+    occupancy, using the same modes and scenes.
+
+
+    A remote press lights the room even if the occupancy sensor currently reads
+    empty, and pressing the button for the mode you are already in re-sends the scene.
+  input:
+    room:
+      name: Room
+      icon: mdi:home-lightbulb
+      input:
+        occupancy_sensor:
+          name: Occupancy sensor
+          selector:
+            entity:
+              filter:
+                - domain: binary_sensor
+        vacancy_delay:
+          name: Vacancy delay
+          description: How long the room must read empty before the lights change.
+          default: 30
+          selector:
+            number:
+              min: 0
+              max: 3600
+              unit_of_measurement: s
+              mode: box
+        mode_helper:
+          name: Mode helper
+          description: Dropdown helper holding the room's lighting mode. Its options must include every mode name used below.
+          selector:
+            entity:
+              filter:
+                - domain: input_select
+        override_helper:
+          name: Override switch
+          description: Toggle helper. On forces the room off; off re-syncs it.
+          selector:
+            entity:
+              filter:
+                - domain: input_boolean
+        voice_light:
+          name: Echo Experience room group (optional)
+          description: The pinned group for voice requests. A voice request while empty restarts the vacancy delay.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: light
+        lights:
+          name: Lights to turn off
+          description: Used when no scene applies. Ignored if an off scene is set.
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                - domain: light
+        off_scene:
+          name: Off scene (optional)
+          description: Use a scene for "off" instead of turning the lights above off.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: scene
+        transition:
+          name: Transition
+          default: 0.5
+          selector:
+            number:
+              min: 0
+              max: 10
+              step: 0.1
+              unit_of_measurement: s
+              mode: box
+    modes:
+      name: Modes
+      icon: mdi:palette
+      description: Up to six modes. Leave unused slots blank. Scene when empty is optional; blank means off.
+      input:
+        mode1_name:
+          name: Mode 1 name
+          default: normal
+          selector:
+            text:
+        mode1_scene:
+          name: Mode 1 scene when occupied
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: scene
+        mode1_vacant_scene:
+          name: Mode 1 scene when empty
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: scene
+        mode2_name:
+          name: Mode 2 name
+          default: ""
+          selector:
+            text:
+        mode2_scene:
+          name: Mode 2 scene when occupied
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: scene
+        mode2_vacant_scene:
+          name: Mode 2 scene when empty
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: scene
+        mode3_name:
+          name: Mode 3 name
+          default: ""
+          selector:
+            text:
+        mode3_scene:
+          name: Mode 3 scene when occupied
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: scene
+        mode3_vacant_scene:
+          name: Mode 3 scene when empty
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: scene
+        mode4_name:
+          name: Mode 4 name
+          default: ""
+          selector:
+            text:
+        mode4_scene:
+          name: Mode 4 scene when occupied
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: scene
+        mode4_vacant_scene:
+          name: Mode 4 scene when empty
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: scene
+        mode5_name:
+          name: Mode 5 name
+          default: ""
+          selector:
+            text:
+        mode5_scene:
+          name: Mode 5 scene when occupied
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: scene
+        mode5_vacant_scene:
+          name: Mode 5 scene when empty
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: scene
+        mode6_name:
+          name: Mode 6 name
+          default: ""
+          selector:
+            text:
+        mode6_scene:
+          name: Mode 6 scene when occupied
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: scene
+        mode6_vacant_scene:
+          name: Mode 6 scene when empty
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: scene
+    rules:
+      name: Automatic mode rules
+      icon: mdi:clock-outline
+      collapsed: true
+      description: Sun events and clock times that set the mode. Leave a mode blank to disable that rule.
+      input:
+        sunrise_mode:
+          name: Mode at sunrise
+          default: ""
+          selector:
+            text:
+        sunset_mode:
+          name: Mode at sunset
+          default: ""
+          selector:
+            text:
+        rule1_time:
+          name: Clock rule 1 time
+          default: "00:00:00"
+          selector:
+            time:
+        rule1_mode:
+          name: Clock rule 1 mode
+          default: ""
+          selector:
+            text:
+        rule1_when:
+          name: Clock rule 1 applies
+          default: any
+          selector:
+            select:
+              options:
+                - any
+                - dark
+                - light
+        rule2_time:
+          name: Clock rule 2 time
+          default: "00:00:00"
+          selector:
+            time:
+        rule2_mode:
+          name: Clock rule 2 mode
+          default: ""
+          selector:
+            text:
+        rule2_when:
+          name: Clock rule 2 applies
+          default: any
+          selector:
+            select:
+              options:
+                - any
+                - dark
+                - light
+        rule3_time:
+          name: Clock rule 3 time
+          default: "00:00:00"
+          selector:
+            time:
+        rule3_mode:
+          name: Clock rule 3 mode
+          default: ""
+          selector:
+            text:
+        rule3_when:
+          name: Clock rule 3 applies
+          default: any
+          selector:
+            select:
+              options:
+                - any
+                - dark
+                - light
+        rule4_time:
+          name: Clock rule 4 time
+          default: "00:00:00"
+          selector:
+            time:
+        rule4_mode:
+          name: Clock rule 4 mode
+          default: ""
+          selector:
+            text:
+        rule4_when:
+          name: Clock rule 4 applies
+          default: any
+          selector:
+            select:
+              options:
+                - any
+                - dark
+                - light
+        catch_up_on_start:
+          name: Catch up after a restart
+          description: When Home Assistant starts, set the mode to whatever the rules above would have chosen by now, in case a rule was missed while it was down. This replaces a mode chosen by hand.
+          default: true
+          selector:
+            boolean:
+        fade_seconds:
+          name: Fade for automatic changes
+          description: Transition used when a sun or clock rule changes the scene. 0 uses the normal transition.
+          default: 0
+          selector:
+            number:
+              min: 0
+              max: 1800
+              unit_of_measurement: s
+              mode: box
+    remote:
+      name: Hue dimmer remote
+      icon: mdi:remote
+      collapsed: true
+      description: Optional Philips Hue dimmer (RWL022) paired with ZHA. Each button sets a mode; blank ignores the button.
+      input:
+        remote_device:
+          name: Remote
+          default: ""
+          selector:
+            device:
+              filter:
+                - integration: zha
+                  model: RWL022
+        remote_on_mode:
+          name: On button mode
+          default: ""
+          selector:
+            text:
+        remote_up_mode:
+          name: Dim up button mode
+          default: ""
+          selector:
+            text:
+        remote_down_mode:
+          name: Dim down button mode
+          default: ""
+          selector:
+            text:
+        remote_off_mode:
+          name: Off button mode
+          default: ""
+          selector:
+            text:
+    holiday:
+      name: Holiday mode
+      icon: mdi:beach
+      collapsed: true
+      description: With both set, the room follows the replay sensor instead of occupancy while the holiday switch is on.
+      input:
+        holiday_switch:
+          name: Holiday switch
+          default: []
+          selector:
+            entity:
+              filter:
+                - domain: input_boolean
+        replay_sensor:
+          name: Replay sensor
+          description: Sensor that reads 1 (or on) when the lights were on at this time last week.
+          default: []
+          selector:
+            entity:
+              filter:
+                - domain: sensor
+    reliability:
+      name: Reliability
+      icon: mdi:shield-check
+      collapsed: true
+      input:
+        resend_seconds:
+          name: Resend after
+          description: Send the same scene a second time after this many seconds, to catch dropped Zigbee group commands. 0 disables.
+          default: 0
+          selector:
+            number:
+              min: 0
+              max: 30
+              unit_of_measurement: s
+              mode: box
+        startup_retry_seconds:
+          name: Retry after Home Assistant starts
+          description: Send again this long after start-up, because devices are often still reconnecting. 0 disables.
+          default: 90
+          selector:
+            number:
+              min: 0
+              max: 600
+              unit_of_measurement: s
+              mode: box
+
+mode: restart
+max_exceeded: silent
+
+trigger_variables:
+  voice_group: !input voice_light
+  normal_delay: !input vacancy_delay
+
+triggers:
+  - trigger: state
+    entity_id: !input occupancy_sensor
+    to: "on"
+    id: occupied
+  - trigger: state
+    entity_id: !input occupancy_sensor
+    to: "off"
+    for:
+      # Opted-in rooms run the delay in restart mode so voice can replace a pending off.
+      seconds: "{{ 0 if voice_group else normal_delay }}"
+    id: vacant
+  - trigger: state
+    entity_id: !input mode_helper
+    not_from:
+      - unavailable
+      - unknown
+    not_to:
+      - unavailable
+      - unknown
+    id: mode_changed
+  - trigger: state
+    entity_id: !input override_helper
+    to:
+      - "on"
+      - "off"
+    not_from:
+      - unavailable
+      - unknown
+    id: override_changed
+  - trigger: state
+    entity_id: !input holiday_switch
+    to:
+      - "on"
+      - "off"
+    not_from:
+      - unavailable
+      - unknown
+    id: holiday_changed
+  - trigger: state
+    entity_id: !input replay_sensor
+    not_to:
+      - unavailable
+      - unknown
+    id: replay_changed
+  - trigger: homeassistant
+    event: start
+    id: ha_start
+  - trigger: event
+    event_type: automation_reloaded
+    id: reloaded
+  - trigger: sun
+    event: sunrise
+    id: sunrise
+  - trigger: sun
+    event: sunset
+    id: sunset
+  - trigger: time
+    at: !input rule1_time
+    id: rule1
+  - trigger: time
+    at: !input rule2_time
+    id: rule2
+  - trigger: time
+    at: !input rule3_time
+    id: rule3
+  - trigger: time
+    at: !input rule4_time
+    id: rule4
+  - trigger: event
+    event_type: zha_event
+    event_data:
+      device_id: !input remote_device
+      command: on_press
+    id: remote_on
+  - trigger: event
+    event_type: zha_event
+    event_data:
+      device_id: !input remote_device
+      command: up_press
+    id: remote_up
+  - trigger: event
+    event_type: zha_event
+    event_data:
+      device_id: !input remote_device
+      command: down_press
+    id: remote_down
+  - trigger: event
+    event_type: zha_event
+    event_data:
+      device_id: !input remote_device
+      command: off_press
+    id: remote_off
+
+variables:
+  voice_light: !input voice_light
+  voice_on: >-
+    {{ voice_light != '' and echo_lights is defined and echo_lights.entity_id == voice_light
+       and echo_lights.action == 'on' }}
+  occupancy_sensor: !input occupancy_sensor
+  vacancy_delay: !input vacancy_delay
+  mode_helper: !input mode_helper
+  override_helper: !input override_helper
+  lights: !input lights
+  off_scene: !input off_scene
+  snap_seconds: !input transition
+  fade_seconds: !input fade_seconds
+  resend_seconds: !input resend_seconds
+  startup_retry_seconds: !input startup_retry_seconds
+  holiday_switch: !input holiday_switch
+  replay_sensor: !input replay_sensor
+  mode_names_in:
+    - !input mode1_name
+    - !input mode2_name
+    - !input mode3_name
+    - !input mode4_name
+    - !input mode5_name
+    - !input mode6_name
+  mode_scenes_in:
+    - !input mode1_scene
+    - !input mode2_scene
+    - !input mode3_scene
+    - !input mode4_scene
+    - !input mode5_scene
+    - !input mode6_scene
+  mode_vacant_in:
+    - !input mode1_vacant_scene
+    - !input mode2_vacant_scene
+    - !input mode3_vacant_scene
+    - !input mode4_vacant_scene
+    - !input mode5_vacant_scene
+    - !input mode6_vacant_scene
+  rule_modes:
+    sunrise: !input sunrise_mode
+    sunset: !input sunset_mode
+    rule1: !input rule1_mode
+    rule2: !input rule2_mode
+    rule3: !input rule3_mode
+    rule4: !input rule4_mode
+  rule_times:
+    rule1: !input rule1_time
+    rule2: !input rule2_time
+    rule3: !input rule3_time
+    rule4: !input rule4_time
+  catch_up_on_start: !input catch_up_on_start
+  rule_when:
+    rule1: !input rule1_when
+    rule2: !input rule2_when
+    rule3: !input rule3_when
+    rule4: !input rule4_when
+  remote_modes:
+    remote_on: !input remote_on_mode
+    remote_up: !input remote_up_mode
+    remote_down: !input remote_down_mode
+    remote_off: !input remote_off_mode
+  tid: "{{ trigger.id | default('manual') }}"
+  is_remote: "{{ tid in remote_modes }}"
+  is_rule: "{{ tid in rule_modes }}"
+  current_mode: "{{ states(mode_helper) }}"
+  # At start-up: the mode the most recent sun or clock rule would have set, had Home Assistant been running.
+  catch_up_mode: >-
+    {% set ns = namespace(ev=[]) %}
+    {% if tid == 'ha_start' and catch_up_on_start %}
+      {% set nowts = as_timestamp(now()) %}
+      {% set R = as_timestamp(state_attr('sun.sun', 'next_rising'), 0) - 86400 %}
+      {% set S = as_timestamp(state_attr('sun.sun', 'next_setting'), 0) - 86400 %}
+      {% set suns = [[R, 'r'], [S, 's'], [R - 86400, 'r'], [S - 86400, 's']] %}
+      {% for key in ['sunrise', 'sunset', 'rule1', 'rule2', 'rule3', 'rule4'] %}
+        {% set m = (rule_modes[key] or '') | string | trim %}
+        {% if m != '' %}
+          {% if key == 'sunrise' %}{% set ts = R %}{% elif key == 'sunset' %}{% set ts = S %}
+          {% else %}{% set t0 = as_timestamp(today_at(rule_times[key])) %}{% set ts = t0 if t0 <= nowts else t0 - 86400 %}{% endif %}
+          {% set w = rule_when.get(key, 'any') %}
+          {% set before = suns | selectattr('0', 'le', ts) | sort(attribute='0') | list %}
+          {% set was_dark = (before | last)[1] == 's' if before else is_state('sun.sun', 'below_horizon') %}
+          {% if w == 'any' or (w == 'dark') == was_dark %}{% set ns.ev = ns.ev + [[ts, m]] %}{% endif %}
+        {% endif %}
+      {% endfor %}
+    {% endif %}
+    {{ (ns.ev | sort(attribute='0') | last)[1] if ns.ev else '' }}
+  # The mode a remote press or a rule is asking for; empty when this trigger is not one, or the rule is unused.
+  requested_mode: >-
+    {% set dark = is_state('sun.sun', 'below_horizon') %}
+    {% if is_remote %}{{ (remote_modes[tid] or '') | string | trim }}
+    {% elif is_rule and (tid not in rule_when or rule_when[tid] == 'any' or (rule_when[tid] == 'dark') == dark) %}{{ (rule_modes[tid] or '') | string | trim }}
+    {% elif tid == 'ha_start' %}{{ catch_up_mode }}
+    {% endif %}
+  request_valid: "{{ requested_mode | string != '' and requested_mode | string in (state_attr(mode_helper, 'options') or []) }}"
+  mode: "{{ requested_mode if request_valid else current_mode }}"
+  mode_names: "{{ mode_names_in | map('string') | map('trim') | list }}"
+  # A remote press for a mode that has a scene is an explicit request: it beats the occupancy reading and the override.
+  manual: >-
+    {% set m = mode | string %}
+    {{ is_remote and request_valid and m in mode_names and mode_scenes_in[mode_names.index(m)] is string and mode_scenes_in[mode_names.index(m)] != '' }}
+  replaying: "{{ holiday_switch is string and holiday_switch != '' and is_state(holiday_switch, 'on') and replay_sensor is string and replay_sensor != '' }}"
+  # Seconds the room has read empty, or -1 if it is not empty. Used to recover a vacancy timer lost to a reload.
+  vacant_for: >-
+    {% set s = states[occupancy_sensor] %}
+    {{ (as_timestamp(now()) - as_timestamp(s.last_changed)) | round(1) if s is not none and s.state == 'off' else -1 }}
+  # True when this run was triggered by a change this automation's previous run made itself.
+  self_change: >-
+    {{ tid in ['mode_changed', 'override_changed'] and this is defined and this.context is defined
+       and trigger.to_state is defined and trigger.to_state.context.id == this.context.id }}
+
+conditions:
+  - alias: Ignore our own helper writes, unused rules, occupancy or replay changes that do not apply right now, and reloads that lost no timer
+    condition: template
+    value_template: >-
+      {{ not self_change
+         and not ((is_remote or is_rule) and not request_valid)
+         and not (tid == 'replay_changed' and not replaying)
+         and not (tid in ['occupied', 'vacant'] and replaying)
+         and not (tid == 'reloaded' and (replaying or vacant_for | float(-1) < 0 or vacant_for | float(-1) > vacancy_delay | float(0) + 20)) }}
+
+actions:
+  - if: "{{ voice_light != '' and tid == 'vacant' }}"
+    then:
+      - delay:
+          seconds: "{{ vacancy_delay }}"
+      - condition: template
+        value_template: "{{ is_state(occupancy_sensor, 'off') }}"
+  - alias: Automations were reloaded while this room was inside its vacancy delay, which loses the timer - wait out the rest
+    if:
+      - condition: template
+        value_template: "{{ tid == 'reloaded' }}"
+    then:
+      - delay:
+          seconds: "{{ [vacancy_delay | float(0) - vacant_for | float(0), 0] | max }}"
+  - alias: A remote press, a rule or the start-up catch-up sets the mode
+    if:
+      - condition: template
+        value_template: "{{ request_valid and mode | string != current_mode | string }}"
+    then:
+      - action: input_select.select_option
+        target:
+          entity_id: "{{ mode_helper }}"
+        data:
+          option: "{{ mode }}"
+  - alias: An explicit remote press clears the override
+    if:
+      - condition: template
+        value_template: "{{ manual and is_state(override_helper, 'on') }}"
+    then:
+      - action: input_boolean.turn_off
+        target:
+          entity_id: "{{ override_helper }}"
+  - alias: Stagger start-up so every room does not send at once - but never keep an occupied room waiting
+    if:
+      - condition: template
+        value_template: "{{ tid == 'ha_start' and (replaying or not is_state(occupancy_sensor, 'on')) }}"
+    then:
+      - delay:
+          seconds: "{{ range(2, 25) | random }}"
+  - alias: Apply the requested level or room scene, then resume normal vacancy handling
+    if: "{{ voice_on and not replaying and is_state(override_helper, 'off') }}"
+    then:
+      - variables:
+          voice_scene: "{{ mode_scenes_in[mode_names.index(mode)] if mode in mode_names else '' }}"
+      - choose:
+          - conditions: "{{ echo_lights.brightness_pct is defined }}"
+            sequence:
+              - action: light.turn_on
+                target:
+                  entity_id: "{{ voice_light }}"
+                data:
+                  brightness_pct: "{{ echo_lights.brightness_pct }}"
+          - conditions: "{{ voice_scene != '' }}"
+            sequence:
+              - action: scene.turn_on
+                target:
+                  entity_id: "{{ voice_scene }}"
+                data:
+                  transition: "{{ snap_seconds }}"
+                continue_on_error: true
+      - condition: template
+        value_template: "{{ is_state(occupancy_sensor, 'off') }}"
+      - delay:
+          seconds: "{{ vacancy_delay }}"
+      - condition: template
+        value_template: "{{ is_state(occupancy_sensor, 'off') }}"
+  - alias: Work out what the room should be showing
+    variables:
+      overridden: "{{ is_state(override_helper, 'on') and not manual }}"
+      present: >-
+        {% if manual %}{{ true }}
+        {% elif replaying %}{{ states(replay_sensor) | float(0) > 0 or is_state(replay_sensor, 'on') }}
+        {% else %}{{ is_state(occupancy_sensor, 'on') }}{% endif %}
+      targets: >-
+        {% set out = namespace(new='', old='', vacant='') %}
+        {% if not overridden %}
+          {% set src = mode_scenes_in if present else mode_vacant_in %}
+          {% set m = mode | string %}
+          {% set c = current_mode | string %}
+          {% if m in mode_names and src[mode_names.index(m)] is string %}{% set out.new = src[mode_names.index(m)] %}{% endif %}
+          {% if c in mode_names and src[mode_names.index(c)] is string %}{% set out.old = src[mode_names.index(c)] %}{% endif %}
+          {% if m in mode_names and mode_vacant_in[mode_names.index(m)] is string %}{% set out.vacant = mode_vacant_in[mode_names.index(m)] %}{% endif %}
+        {% endif %}
+        {{ {'new': out.new, 'old': out.old, 'vacant': out.vacant} }}
+      target_scene: "{{ targets.new }}"
+      # A rule that does not change what the room shows sends nothing. Nor does walking into a room that is
+      # meant to be off and was already off while empty (off mode, override, or a mode with no scene).
+      nothing_to_do: "{{ (is_rule and targets.new == targets.old) or (tid == 'occupied' and targets.new == '' and targets.vacant == '') }}"
+      first_transition: "{{ fade_seconds | float(0) if (is_rule and fade_seconds | float(0) > 0 and target_scene != '') else snap_seconds | float(0.5) }}"
+      sends: >-
+        {% set s = [{'wait': 0, 'transition': first_transition | float}] %}
+        {% if resend_seconds | float(0) > 0 %}
+          {% set s = s + [{'wait': resend_seconds | float, 'transition': [first_transition | float - resend_seconds | float, snap_seconds | float(0.5)] | max}] %}
+        {% endif %}
+        {% if tid == 'ha_start' and startup_retry_seconds | float(0) > 0 %}
+          {% set s = s + [{'wait': startup_retry_seconds | float, 'transition': snap_seconds | float(0.5)}] %}
+        {% endif %}
+        {{ s }}
+  - condition: template
+    value_template: "{{ not nothing_to_do }}"
+  - alias: Apply, then resend or retry if configured
+    repeat:
+      for_each: "{{ sends }}"
+      sequence:
+        - delay:
+            seconds: "{{ repeat.item.wait }}"
+        - choose:
+            - alias: A scene applies
+              conditions:
+                - condition: template
+                  value_template: "{{ target_scene != '' }}"
+              sequence:
+                - action: scene.turn_on
+                  target:
+                    entity_id: "{{ target_scene }}"
+                  data:
+                    transition: "{{ repeat.item.transition }}"
+                  continue_on_error: true
+            - alias: Off, by scene
+              conditions:
+                - condition: template
+                  value_template: "{{ off_scene is string and off_scene != '' }}"
+              sequence:
+                - action: scene.turn_on
+                  target:
+                    entity_id: "{{ off_scene }}"
+                  data:
+                    transition: "{{ snap_seconds }}"
+                  continue_on_error: true
+            - alias: Off, by turning the lights off
+              conditions:
+                - condition: template
+                  value_template: "{{ lights | length > 0 }}"
+              sequence:
+                - action: light.turn_off
+                  target:
+                    entity_id: "{{ lights }}"
+                  data:
+                    transition: "{{ snap_seconds }}"
+                  continue_on_error: true

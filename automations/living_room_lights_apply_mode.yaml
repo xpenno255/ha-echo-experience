@@ -1,0 +1,145 @@
+alias: 'Living Room Lights: apply mode'
+description: Single owner of the living room lights. Picks the scene from occupancy, override, mode and TV
+  state. Replaces Auto Lights Living Room, Living Room Govee TV Dimmer and the lighting half of Harmony turn
+  off when TV goes to standby. On Home Assistant start the scene is sent again after 90 s, because the first
+  send usually fails while devices are still reconnecting.
+triggers:
+- trigger: state
+  entity_id: binary_sensor.living_room_occupancy
+  from: 'off'
+  to: 'on'
+  id: occupied
+- trigger: state
+  entity_id: input_select.living_room_lights_mode
+  id: mode_changed
+- trigger: state
+  entity_id: media_player.lg_webos_smart_tv
+  from:
+  - 'off'
+  - unavailable
+  - unknown
+  to:
+  - 'on'
+  - idle
+  - playing
+  - paused
+  id: tv_on
+- trigger: state
+  entity_id: media_player.lg_webos_smart_tv
+  to: 'off'
+  not_from:
+  - unavailable
+  - unknown
+  id: tv_off
+- trigger: state
+  entity_id: input_boolean.holiday_mode
+  from: 'on'
+  to: 'off'
+  id: holiday_off
+- trigger: state
+  entity_id: input_boolean.living_room_lights_override
+  not_from:
+  - unavailable
+  - unknown
+  not_to:
+  - unavailable
+  - unknown
+  id: override_changed
+- trigger: homeassistant
+  event: start
+  id: ha_start
+conditions:
+- condition: state
+  entity_id: input_boolean.holiday_mode
+  state: 'off'
+actions:
+- variables:
+    voice: "{{ echo_lights is defined and echo_lights.entity_id == 'light.living_room_lights_all' }}"
+    voice_on: "{{ voice and echo_lights.action == 'on' and is_state('input_boolean.living_room_lights_override', 'off') }}"
+- if:
+  - condition: template
+    value_template: "{{ not voice and trigger.id | default('manual') in ['manual', 'override_changed'] }}"
+  then:
+  - delay:
+      seconds: 1
+- if:
+  - condition: trigger
+    id: ha_start
+  then:
+  - wait_template: '{{ states(''media_player.lg_webos_smart_tv'') not in [''unavailable'', ''unknown''] }}'
+    timeout:
+      seconds: 60
+    continue_on_timeout: true
+- if:
+  - condition: trigger
+    id: tv_off
+  then:
+  - action: light.turn_off
+    target:
+      entity_id: light.tv_cabinet_light_strip
+  - if:
+    - condition: not
+      conditions:
+      - condition: state
+        entity_id: input_select.living_room_lights_mode
+        state: normal
+    then:
+    - action: input_select.select_option
+      target:
+        entity_id: input_select.living_room_lights_mode
+      data:
+        option: normal
+    - stop: Mode reset to normal; the mode_changed run applies the scene
+- if: "{{ voice }}"
+  then:
+  - event: echo_experience_living_room_lights
+    event_data:
+      action: "{{ echo_lights.action }}"
+  - if: "{{ echo_lights.action == 'off' }}"
+    then:
+    - action: light.turn_off
+      target:
+        entity_id: light.living_room_lights_all
+      data:
+        transition: 0.5
+    - stop: Voice off includes the TV cabinet strip
+  - if: "{{ voice_on and echo_lights.brightness_pct is defined }}"
+    then:
+    - action: light.turn_on
+      target:
+        # Match the room scenes. The TV controls its own cabinet strip.
+        entity_id:
+        - light.living_room_lights
+        - light.living_room_govee_lights
+      data:
+        brightness_pct: "{{ echo_lights.brightness_pct }}"
+    - stop: Keep the requested level until the next room event
+- variables:
+    target_scene: >-
+      {% set mode = states('input_select.living_room_lights_mode') %}
+      {% if (not voice_on and not is_state('binary_sensor.living_room_occupancy', 'on'))
+            or is_state('input_boolean.living_room_lights_override', 'on') %}scene.living_room_all_lights_off
+      {% elif mode == 'tv' %}scene.living_room_lights_govee_low
+      {% elif mode == 'movie' %}scene.living_room_lights_movie
+      {% elif states('media_player.lg_webos_smart_tv') in ['on', 'idle', 'playing', 'paused'] %}scene.living_room_auto_tv_lights
+      {% else %}scene.living_room_all_lights_normal{% endif %}
+- action: scene.turn_on
+  target:
+    entity_id: "{{ target_scene }}"
+  data:
+    transition: 0.5
+  continue_on_error: true
+- if:
+  - condition: trigger
+    id: ha_start
+  then:
+  - delay:
+      seconds: 90
+  - action: scene.turn_on
+    target:
+      entity_id: "{{ target_scene }}"
+    data:
+      transition: 0.5
+    continue_on_error: true
+    alias: 'Retry: Zigbee and Govee devices are often not ready when Home Assistant starts'
+mode: restart

@@ -71,11 +71,16 @@
   },
   "christmas_light": "light.govee_xmas_tree_lights",
   "lighting_overrides": {
-    "study": {"light": "light.study"},
-    "living_room": {"light": "light.living_room_lights_all", "settle_seconds": 2},
-    "studio": {"light": "light.studio_lights"},
+    "study": {"light": "light.study", "automation": "automation.auto_lights_study"},
+    "living_room": {
+      "light": "light.living_room_lights_all",
+      "automation": "automation.living_room_lights_apply_mode",
+      "settle_seconds": 2
+    },
+    "studio": {"light": "light.studio_lights", "automation": "automation.auto_lights_studio"},
     "bedroom": {
       "light": "light.bedroom",
+      "automation": "automation.auto_bedroom_lights",
       "helper": "input_select.bedroom_lights_mode",
       "off_mode": "off",
       "on_mode": "on",

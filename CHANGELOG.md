@@ -1,5 +1,11 @@
 # Changes
 
+## 0.18.0 - Room lighting automations
+
+- Rooms can delegate voice lighting to their existing Home Assistant automation. The Bedroom uses its normal scene and restarts the 30-second vacancy delay even when someone asks for lights in an empty room. Reading mode and explicit brightness levels are preserved.
+- The Study, Studio and Living Room also delegate group commands to their controllers, preserving 60, 15 and 60 second vacancy delays respectively. The Kitchen retains its existing schedule.
+- Update the room blueprint and existing automations before applying the matching profiles and Echo Home prompt. Restart Core for the Python update. An existing 0.18.0 install only needs an Echo Experience reload for profile changes.
+
 ## 0.17.1 - Named playlist shuffle
 
 - "Shuffle my Road Trip playlist" loads that playlist in shuffled order. "Shuffle this" keeps the current queue. "Play my Road Trip playlist" loads the saved order.

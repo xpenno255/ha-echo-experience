@@ -348,6 +348,27 @@ class DiscoveryTest(IsolatedAsyncioTestCase):
                 self.assertEqual('For the latest, newest' in result, enabled)
                 self.assertEqual('For TV power' in result, not enabled)
 
+    def test_automation_rooms_have_no_direct_light_examples(self):
+        from jinja2 import Environment
+        config = json.loads((ROOT / 'profiles.json').read_text())
+        prompt = json.loads((ROOT / 'agent.json').read_text())['prompt']
+        template = Environment().from_string(prompt[prompt.index('{% set here'):prompt.index('Answer questions about')])
+        for area in config['assist_areas']:
+            group = 'light.' + area
+            delegated = 'automation' in config['lighting_overrides'].get(area, {})
+            for display in (True, False):
+                with self.subTest(area=area, display=display):
+                    result = template.render(
+                        current_device_id='speaker', area_id=lambda k: None if display else area,
+                        area_name=lambda k: None if display and k == 'speaker' else area,
+                        state_attr=lambda e, k: {'speaker': area}, states=lambda k: 'off',
+                        exposed_entities=[NS(entity_id=group)], integration_entities=lambda domain: [group])
+                    self.assertIn('The lights here are ' + group, result)
+                    self.assertEqual('Lights on:' in result, not delegated)
+                    self.assertEqual('Lights off:' in result, not delegated)
+                    self.assertEqual('For brightness with execute_services' in result, not delegated)
+                    self.assertEqual('Never fall back to a direct service' in result, delegated)
+
     async def test_two_kiosks_use_their_own_relay_light_timer_and_prompt_area(self):
         from jinja2 import Environment
         from custom_components.echo_experience.conversation import EchoRelayAgent

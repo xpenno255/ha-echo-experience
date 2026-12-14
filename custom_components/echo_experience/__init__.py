@@ -687,21 +687,18 @@ class Experience:
             return self.assist_route(p,origin,text,brightness=brightness,requested=args.get('room'))
         route=resolve()
         rule=self.lighting_rules[route.area] if route.override else None
+        def check_route():
+            if resolve()!=route:raise ValueError('Device changed, please try again')
         async with self.locks.setdefault('lights:'+str(route.area),asyncio.Lock()):
             if context and context.user_id:
                 user=await self.hass.auth.async_get_user(context.user_id)
                 if not user or not user.permissions.check_entity(route.entity,POLICY_CONTROL):
                     raise ValueError('No permission to control this device')
-                if rule and not user.permissions.check_entity(rule['helper'],POLICY_CONTROL):
-                    raise ValueError('No permission to control the lighting override')
-            if resolve()!=route:raise ValueError('Device changed, please try again')
-            if rule:
-                await lighting.set_override(self.hass,route.area,rule,route.action,context)
-                if resolve()!=route:raise ValueError('Device changed, please try again')
-            service='turn_'+route.action
-            data={'entity_id':route.entity}
-            if brightness and route.action=='on':data['brightness_pct']=brightness
-            await self.hass.services.async_call(route.entity.split('.')[0],service,data,blocking=True,context=context)
+                if rule and any(not user.permissions.check_entity(rule[k],POLICY_CONTROL)
+                                for k in ('helper','automation') if k in rule):
+                    raise ValueError('No permission to control the room lighting')
+            check_route()
+            service=await lighting.apply(self.hass,route.area,rule,route.entity,route.action,brightness,context,check_route)
             return {'status':'request_accepted','entity_id':route.entity,'service':service}
 
     async def device_power(self,p,context,origin):
@@ -736,25 +733,21 @@ class Experience:
             if len(pins)>1:raise ValueError('Conflicting room lights')
             pinned=next(iter(pins),None)
         action='off' if args.get('brightness_pct')==0 else args['action']
-        service={'on':'turn_on','off':'turn_off'}[action]
+        if action not in ('on','off'):raise ValueError('Invalid light action')
         async with self.locks.setdefault('lights:'+area,asyncio.Lock()):
             light=self.resolve_light(area,pinned)
             if context and context.user_id:
                 user=await self.hass.auth.async_get_user(context.user_id)
                 if not user or not user.permissions.check_entity(light,POLICY_CONTROL):
                     raise ValueError('No permission to control this light')
-                if rule and not user.permissions.check_entity(rule['helper'],POLICY_CONTROL):
-                    raise ValueError('No permission to control the lighting override')
+                if rule and any(not user.permissions.check_entity(rule[k],POLICY_CONTROL)
+                                for k in ('helper','automation') if k in rule):
+                    raise ValueError('No permission to control the room lighting')
             def check_route():
                 if self.voice_area(p,origin)!=local or self.resolve_light(area,pinned)!=light:
                     raise ValueError('Room changed, please try again')
             check_route()
-            if rule:
-                await lighting.set_override(self.hass,area,rule,action,context)
-                check_route()
-            data={'entity_id':light}
-            if 'brightness_pct' in args and action=='on':data['brightness_pct']=args['brightness_pct']
-            await self.hass.services.async_call('light',service,data,blocking=True,context=context)
+            service=await lighting.apply(self.hass,area,rule,light,action,args.get('brightness_pct'),context,check_route)
             return {'status':'request_accepted','entity_id':light,'service':service}
 
     async def execute(self,p,action,args,context=None,origin=None):

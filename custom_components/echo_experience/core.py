@@ -58,6 +58,7 @@ def lighting_rules(config):
         raise ValueError('Invalid lighting overrides')
     result = {}
     helpers = set()
+    automations = set()
     for area, rule in rules.items():
         if not isinstance(area, str) or not re.fullmatch(r'[a-z0-9_]+', area) or not isinstance(rule, dict):
             raise ValueError('Invalid lighting area')
@@ -66,7 +67,14 @@ def lighting_rules(config):
                 or helper in helpers):
             raise ValueError('Invalid or shared lighting helper')
         helpers.add(helper)
-        allowed = {'helper', 'settle_seconds', 'light'}
+        allowed = {'helper', 'settle_seconds', 'light', 'automation'}
+        if 'automation' in rule:
+            automation = rule['automation']
+            if ('light' not in rule or not isinstance(automation, str)
+                    or not re.fullmatch(r'automation\.[a-z0-9_]+', automation)
+                    or automation in automations):
+                raise ValueError('Room lighting needs a pinned light and a dedicated automation')
+            automations.add(automation)
         if helper.startswith('input_select.'):
             allowed |= {'off_mode', 'on_mode'}
             if (not all(isinstance(rule.get(k), str) and rule[k].strip() for k in ('off_mode', 'on_mode'))
