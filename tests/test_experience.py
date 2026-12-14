@@ -484,6 +484,53 @@ class NativePlaybackTest(unittest.IsolatedAsyncioTestCase):
  async def test_radio_never_touches_shuffle(self):
   await self.runtime.music(self.kitchen,{'action':'play','query':'Absolute Radio','media_type':'radio'})
   self.assertEqual(self.calls('shuffle_set'),[])
+ async def playlist(self,args,spoken='',results=None):
+  self.kitchen['music_assistant_entry']='ma'
+  self.kitchen['music_resolver_agent']='conversation.resolver'
+  if results is None:results=[{'name':'Alterbridge Ballads','uri':'library://playlist/9'}]
+  self.hass.services.async_call.return_value={'playlists':results}
+  with patch.object(module,'user_said',return_value=spoken):
+   return await self.runtime.music(self.kitchen,args)
+ async def test_named_shuffle_replaces_unrelated_queue_on_selected_player(self):
+  self.states['media_player.kitchen_sonos'].state='playing'
+  args={'action':'shuffle','media_type':'playlist','query':'Alter Bridge Ballads'}
+  result=await self.playlist(args)
+  self.assertEqual(result['match']['uri'],'library://playlist/9')
+  self.assertEqual([c.args[1] for c in self.hass.services.async_call.call_args_list],['search','shuffle_set','play_media'])
+  self.assertEqual(self.calls('shuffle_set'),[{'entity_id':'media_player.kitchen','shuffle':True}])
+  self.assertEqual(self.calls('play_media'),[{'entity_id':'media_player.kitchen','media_id':'library://playlist/9',
+                                            'media_type':'playlist','enqueue':'replace'}])
+ async def test_spoken_named_shuffle_recovers_omitted_tool_arguments(self):
+  for args,spoken in [
+   ({'action':'shuffle'},'Shuffle my Alter Bridge Ballads playlist.'),
+   ({'action':'play','media_type':'playlist','query':'Alter Bridge Ballads'},'Shuffle the playlist Alter Bridge Ballads'),
+  ]:
+   with self.subTest(spoken=spoken):
+    await self.playlist(args,spoken)
+    self.assertTrue(self.calls('shuffle_set')[-1]['shuffle'])
+    self.assertEqual(self.calls('play_media')[-1]['media_id'],'library://playlist/9')
+    self.hass.services.async_call.reset_mock()
+ async def test_play_playlist_restores_saved_order(self):
+  self.states['media_player.kitchen'].attributes['shuffle']=True
+  await self.playlist({'action':'play','media_type':'playlist','query':'Alter Bridge Ballads'},
+                      'Play my Alter Bridge Ballads playlist')
+  self.assertFalse(self.calls('shuffle_set')[0]['shuffle'])
+  self.assertEqual(self.calls('play_media')[0]['media_id'],'library://playlist/9')
+ async def test_shuffle_this_keeps_current_queue(self):
+  self.states['media_player.kitchen_sonos'].state='playing'
+  await self.playlist({'action':'shuffle','media_type':'playlist','query':'this'},'Shuffle this.')
+  self.assertEqual(self.calls('shuffle_set'),[{'entity_id':'media_player.kitchen_sonos','shuffle':True}])
+  self.assertEqual(self.calls('play_media')+self.calls('search'),[])
+ async def test_playlist_search_and_uncertain_titles_never_change_playback(self):
+  args={'action':'search','query':'Road Trip','media_type':'playlist'}
+  first={'name':'Road Trip','uri':'library://playlist/1'}
+  second={'name':'Road Trip','uri':'library://playlist/2'}
+  self.assertEqual((await self.playlist(args,results=[first]))['match'],first)
+  for rows,status in [([first,second],'needs_clarification'),([dict(first,name='Road Trip 2')],'not_found')]:
+   result=await self.playlist(dict(args,action='shuffle'),results=rows)
+   self.assertEqual(result['status'],status)
+  self.assertEqual(self.calls('shuffle_set')+self.calls('play_media'),[])
+  self.assertTrue(all(c['media_type']==['playlist'] for c in self.calls('search')))
  def saved(self,stations):
   self.kitchen['music_assistant_entry']='ma'
   async def call(domain,service,data,**kw):

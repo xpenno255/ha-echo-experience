@@ -1,5 +1,10 @@
 # Changes
 
+## 0.17.1 - Named playlist shuffle
+
+- "Shuffle my Road Trip playlist" loads that playlist in shuffled order. "Shuffle this" keeps the current queue. "Play my Road Trip playlist" loads the saved order.
+- Playlist search and playback check Music Assistant for a unique title before changing the queue. Restart Home Assistant Core to load the update. Existing room profiles and the Echo Home prompt need no changes.
+
 ## 0.17.0 - Assist names and album selection
 
 - Use live Assist names, entity aliases and area aliases for TV and light commands from rooms in `assist_areas`. Keep configured names and motion overrides. Preview names and commands with the admin-only `echo_experience/resolve` WebSocket command.

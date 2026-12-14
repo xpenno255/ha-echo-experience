@@ -39,6 +39,48 @@ def key(text, kind):
     return canonical(text, kind).replace(' ', '')
 
 
+def playlist_args(args, text):
+    """Route a named shuffle through play even when Assist sends a transport command."""
+    action = args.get('action', 'play')
+    if action not in ('play', 'shuffle'):
+        return args
+    spoken = ' '.join(text.split()).rstrip('.?!, ')
+    spoken = re.sub(r',? please$', '', spoken, flags=re.I)
+    if re.fullmatch(r'(?:please )?shuffle (?:this|it|this playlist|the current playlist)', spoken, re.I):
+        return {**args, 'action': 'shuffle', 'shuffle': True, 'query': ''}
+    # Recover a title or shuffle flag omitted by the voice model.
+    request = re.fullmatch(
+        r'(?:please )?(shuffle|play) (?:(?:my|the) )?(?:playlist (.+)|(.+) playlist)', spoken, re.I)
+    if request:
+        verb, prefix, suffix = request.groups()
+        title = prefix or suffix
+        if title.casefold() in ('my', 'the', 'a', 'current', 'this'):
+            return args
+        return {**args, 'action': 'play', 'media_type': 'playlist', 'query': title,
+                'shuffle': verb.casefold() == 'shuffle'}
+    if action == 'shuffle' and args.get('media_type') == 'playlist':
+        title = words(args.get('query', ''))
+        if title not in ('', 'this', 'it', 'this playlist', 'current playlist', 'the current playlist'):
+            return {**args, 'action': 'play', 'shuffle': args.get('shuffle', True)}
+    return args
+
+
+async def resolve_playlist(search, query):
+    """Keep distinct playlists separate even when they share a title."""
+    wanted = key(query, 'playlist')
+    for library_only in (True, False):
+        result = await search({'name': query, 'media_type': ['playlist'], 'limit': 25,
+                               'library_only': library_only})
+        found = {p['uri']: summary(p) for p in result.get('playlists', [])
+                 if p.get('uri') and wanted and key(p['name'], 'playlist') == wanted}
+        if len(found) == 1:
+            return {'status': 'matched', 'match': next(iter(found.values()))}
+        if found:
+            return {'status': 'needs_clarification', 'choices': list(found.values())[:5],
+                    'question': 'Several playlists have that name. Say a unique playlist title.'}
+    return {'status': 'not_found', 'message': 'No matching playlist was found. Nothing has been queued.'}
+
+
 def search_name(text, kind):
     text = canonical(text, kind)
     if kind == 'album':
