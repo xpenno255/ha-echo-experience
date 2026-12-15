@@ -114,6 +114,19 @@ class HoldTests(IsolatedAsyncioTestCase):
         self.assertEqual(self.state(kitchen.GROUP), "off")
         self.assertEqual(self.state(kitchen.BLOCK), "off")
 
+    async def test_late_on_report_after_vacant_expiry(self):
+        await self.holds.run("kitchen", "on", time.time() + 60, None)
+        await self.holds.run("kitchen", "auto", None, None)
+        stamp = self.holds.kitchen_snapshot()
+        self.assertTrue(stamp)
+        await self.set_state(kitchen.GROUP, "on")
+        await self.holds.check_vacancy(stamp)
+        self.assertEqual(self.state(kitchen.GROUP), "off")
+        await self.set_state(kitchen.OCCUPANCY, "on")
+        self.calls.clear()
+        await self.holds.check_vacancy(stamp)
+        self.assertEqual(self.calls, [])
+
     async def test_replacement_and_voice(self):
         self.holds.runtime.profile_for_device = lambda device: {"area_id": "kitchen"}
         self.holds.runtime.voice_area = lambda *args, **kwargs: "kitchen"

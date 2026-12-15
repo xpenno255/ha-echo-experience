@@ -1,5 +1,9 @@
 # Changes
 
+## 0.19.1 - Verify kitchen vacancy after a hold
+
+- Recheck the kitchen light group after a hold ends in an empty room. If the group reports on again, ask the controller to reapply its scene once. Skip the retry when the room has changed.
+
 ## 0.19.0 - Room lighting holds
 
 - Keep room lights on or off for a duration, until a local time or until cancelled. Check, extend and resume from the Echo or its Controls view. Install the matching room controller guards, lighting_holds profiles and Echo Home fork, then restart Core and refresh the display.

@@ -308,6 +308,42 @@ class LightHolds:
         except Exception:
             await self.save(room, previous)
             raise
+        if room == "kitchen" and previous and previous["mode"] == "on":
+            stamp = self.kitchen_snapshot()
+            if stamp:
+                self.pending[room] = self.hass.loop.call_later(
+                    4, lambda: self.hass.async_create_task(self.check_vacancy(stamp))
+                )
+
+    def kitchen_snapshot(self):
+        cfg = self.rooms["kitchen"]
+        expected = {
+            cfg["automation"]: "on",
+            cfg["occupancy"]: "off",
+            cfg["helper"]: "off",
+            "timer.kitchen_lights_vacancy": "idle",
+            "input_boolean.holiday_mode": "off",
+        }
+        if any(self.state(k) != v for k, v in expected.items()):
+            return None
+        return tuple(
+            self.hass.states.get(k).last_updated
+            for k in (*expected, "input_select.kitchen_diner_lights_mode")
+            if self.hass.states.get(k)
+        )
+
+    async def check_vacancy(self, stamp):
+        # A late Zigbee group report can reverse the initial off acknowledgement.
+        async with self.lock:
+            if (
+                self.closed
+                or "kitchen" in self.active
+                or stamp != self.kitchen_snapshot()
+            ):
+                return
+            cfg = self.rooms["kitchen"]
+            if self.state(cfg["light"]) == "on":
+                await self.call(cfg["automation"], "trigger", skip_condition=False)
 
     def describe(self, room):
         name = room.replace("_", " ").title()
