@@ -172,7 +172,7 @@ Add `lighting_overrides` alongside `devices` in `echo_experience.json`. Each key
 }
 ```
 
-The full `profiles.json` delegates the Study, Studio, Living Room, Bedroom and Kitchen to their lighting automations. The Living Room allows two seconds for its delayed scene. Install the [Kitchen v2 controller and helpers](automations/README.md#room-lighting-controller-v2) before enabling the Kitchen profile. It handles the sunrise and sunset schedule, wall dimmer, holiday replay and five-second vacancy timer without scene resends.
+The full `profiles.json` delegates the Study, Studio, Living Room, Bedroom and Kitchen to their lighting automations. The Living Room allows two seconds for its delayed scene. Install the [Kitchen v2 controller and helpers](https://github.com/xpenno255/ha-room-lighting/blob/main/automations/README.md#room-lighting-controller-v2) before enabling the Kitchen profile. It handles the sunrise and sunset schedule, wall dimmer, holiday replay and five-second vacancy timer without scene resends.
 
 - The helper defaults to `input_boolean.<area_id>_lights_override`. Set `helper` for a different ID. Each room needs its own helper. An assigned helper must belong to the target area. Omit `light` to use the usual single exposed room group or light.
 - Voice off (including 0%) sets the boolean on, even if the light is already off. On or positive brightness clears it. Motion, vacancy, status questions and dashboard actions do not write this helper through Echo Experience.
@@ -184,10 +184,10 @@ Check a new area by saying “turn off the lights”, confirming its helper, let
 
 ### Automation-controlled lighting (0.18.0)
 
-Set `automation` alongside a pinned `light` in a room's override rule to delegate group commands. Update the existing automation first. The supplied Bedroom example is in `automations/bedroom_lights.yaml`. Keep its existing Home Assistant ID and do not install a duplicate. Each room needs its own enabled automation. A disabled or unavailable controller blocks the request before the mode changes.
+Set `automation` alongside a pinned `light` in a room's override rule to delegate group commands. Update the existing automation first. The supplied Bedroom example is in [`automations/bedroom_lights.yaml`](https://github.com/xpenno255/ha-room-lighting/blob/main/automations/bedroom_lights.yaml). Keep its existing Home Assistant ID and do not install a duplicate. Each room needs its own enabled automation. A disabled or unavailable controller blocks the request before the mode changes.
 
-- For the Study and Studio, install `automations/room_lighting.yaml` as `blueprints/automation/xpenno255/room_lighting.yaml` first. Update the existing automations from `automations/study_lights.yaml` and `automations/studio_lights.yaml`. The optional `voice_light` input matches the pinned light. The Study keeps its 60-second delay and holiday replay. The Studio uses 15 seconds and its off scene.
-- In the Living Room, update `automations/living_room_lights_vacancy_off.yaml` and `automations/living_room_lights_apply_mode.yaml` together. Voice commands send the `echo_experience_living_room_lights` event to restart or cancel the same 60-second countdown used for occupancy. The controller preserves TV and movie scenes. Dimming affects the main and Govee lights. Explicit off also includes the cabinet strip.
+- For the Study and Studio, install [`automations/room_lighting.yaml`](https://github.com/xpenno255/ha-room-lighting/blob/main/automations/room_lighting.yaml) as `blueprints/automation/xpenno255/room_lighting.yaml` first. Update the existing automations from [`automations/study_lights.yaml`](https://github.com/xpenno255/ha-room-lighting/blob/main/automations/study_lights.yaml) and [`automations/studio_lights.yaml`](https://github.com/xpenno255/ha-room-lighting/blob/main/automations/studio_lights.yaml). The optional `voice_light` input matches the pinned light. The Study keeps its 60-second delay and holiday replay. The Studio uses 15 seconds and its off scene.
+- In the Living Room, update [`automations/living_room_lights_vacancy_off.yaml`](https://github.com/xpenno255/ha-room-lighting/blob/main/automations/living_room_lights_vacancy_off.yaml) and [`automations/living_room_lights_apply_mode.yaml`](https://github.com/xpenno255/ha-room-lighting/blob/main/automations/living_room_lights_apply_mode.yaml) together. Voice commands send the `echo_experience_living_room_lights` event to restart or cancel the same 60-second countdown used for occupancy. The controller preserves TV and movie scenes. Dimming affects the main and Govee lights. Explicit off also includes the cabinet strip.
 
 After applying the helper, Echo Experience calls `automation.trigger` with conditions enabled and an `echo_lights` variable containing `entity_id`, `action` and optional `brightness_pct`. It returns once the request is dispatched. The automation owns the lights and timeout. A normal Bedroom request activates the same scene as motion. A percentage sets brightness directly within the automation. In normal mode, vacancy or a voice-on request while vacant starts a 30-second delay. Occupancy or a new request restarts the automation, cancelling any previous delay. Reading mode stays on and manual off still blocks motion. Individual lamps keep their normal direct controls.
 
@@ -262,7 +262,7 @@ The verification tools read credentials from the untracked `.env` file or enviro
 
 ## Validation
 
-Python tests run against the same HA version as the installation:
+For the kitchen hold tests, clone [ha-room-lighting](https://github.com/xpenno255/ha-room-lighting) into `../room_lighting` next to this checkout. CI uses the revision pinned in `.github/workflows/checks.yml`. Update that pin when adopting changes to the controller interface.
 
 ```sh
 python -m unittest discover -s tests -v

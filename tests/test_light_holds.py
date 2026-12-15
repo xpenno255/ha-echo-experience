@@ -1,6 +1,7 @@
 """Exercise kitchen holds with the real kitchen blueprint and simulated outputs."""
 
 from datetime import datetime
+import importlib.util
 import json
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -9,9 +10,19 @@ from unittest import IsolatedAsyncioTestCase, TestCase
 from zoneinfo import ZoneInfo
 
 from custom_components.echo_experience.light_holds import LightHolds, parse
-import test_room_lighting_v2 as kitchen
 
-ROOMS = json.loads((Path(__file__).parents[1] / "profiles.json").read_text())[
+ROOT = Path(__file__).resolve().parents[1]
+lighting = ROOT / "room_lighting"
+if not lighting.is_dir():
+    lighting = ROOT.parent / "room_lighting"
+fixture = lighting / "tests" / "test_room_lighting_v2.py"
+if not fixture.is_file():
+    raise ImportError("Clone xpenno255/ha-room-lighting into ../room_lighting for kitchen tests")
+spec = importlib.util.spec_from_file_location("kitchen", fixture)
+kitchen = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(kitchen)
+
+ROOMS = json.loads((ROOT / "profiles.json").read_text())[
     "lighting_holds"
 ]
 NOW = datetime(2026, 12, 15, 20, 30, tzinfo=ZoneInfo("Europe/London"))
@@ -89,6 +100,8 @@ class HoldTests(IsolatedAsyncioTestCase):
     voice = kitchen.KitchenController.voice
 
     async def asyncSetUp(self):
+        self.assertEqual(ROOMS["kitchen"]["light"], kitchen.GROUP)
+        self.assertEqual(ROOMS["kitchen"]["automation"], kitchen.CONTROLLER)
         await self.start()
         self.holds = LightHolds(NS(hass=self.hass), {"kitchen": ROOMS["kitchen"]})
         self.addCleanup(self.holds.close)

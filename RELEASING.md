@@ -1,5 +1,9 @@
 # Version and release tracking
 
+Lighting blueprints and room automations live in [ha-room-lighting](https://github.com/xpenno255/ha-room-lighting).
+Follow its deployment instructions for YAML changes. Keep this integration's
+version unchanged for automation-only work.
+
 Starting with 0.4.1, the Checks workflow publishes a GitHub Release automatically
 after a push to main passes the Python and frontend checks. The tag is the
 integration manifest version prefixed with `v`, for example `v0.4.1`, and points
