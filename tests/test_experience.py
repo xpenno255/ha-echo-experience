@@ -673,6 +673,7 @@ class SetupTest(unittest.IsolatedAsyncioTestCase):
    patch.object(module.StopRoute,'async_start',AsyncMock(side_effect=lambda:self.calls.setdefault('route',True))),
    patch.object(module.ScreenHold,'async_start',AsyncMock(side_effect=lambda:self.calls.setdefault('hold',True))),
    patch.object(module.TimerJournal,'async_start',AsyncMock(side_effect=lambda:self.calls.setdefault('journal',True))),
+   patch.object(module.LightHolds,'start',AsyncMock()),
    patch.object(module.DuckingManager,'async_start',AsyncMock()),
    patch.object(module.llm,'async_register_api',lambda hass,api:(lambda:None)),
    patch.object(module,'async_register_admin_service',lambda hass,d,n,h,**k:self.admin.__setitem__(n,h)),

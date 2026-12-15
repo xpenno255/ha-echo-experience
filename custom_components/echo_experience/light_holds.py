@@ -1,0 +1,439 @@
+"""Room lighting holds. Persist deadlines separately from vacancy and voice timers."""
+
+import asyncio
+from datetime import datetime, timedelta
+import logging
+import math
+import re
+import time
+
+from homeassistant.auth.permissions.const import POLICY_CONTROL, POLICY_READ
+from homeassistant.core import callback
+from homeassistant.helpers.start import async_at_started
+from homeassistant.helpers.storage import Store
+from homeassistant.util import dt
+
+from .core import spoken_seconds, timer_words
+
+_LOGGER = logging.getLogger(__name__)
+ALIASES = {
+    "kitchen diner": "kitchen",
+    "dining room": "kitchen",
+    "lounge": "living_room",
+    "bedroom two": "bedroom_2",
+    "spare room": "bedroom_2",
+    "utility room": "utility",
+    "hallway": "hall",
+    "front yard": "front_garden",
+    "office": "study",
+}
+
+
+def duration(text):
+    if re.search(r"[-+]\s*\d", text):
+        raise ValueError("Use a positive duration.")
+    text = text.replace("half an hour", "30 minutes").replace(
+        "a quarter of an hour", "15 minutes"
+    )
+    text = re.sub(r"\bhours? and a half$", "hours 30 minutes", text)
+    decimal = re.fullmatch(r"(\d+\.\d+) (hours?|minutes?)", text)
+    if decimal:
+        seconds = round(
+            float(decimal[1]) * (3600 if decimal[2].startswith("hour") else 60)
+        )
+    else:
+        seconds = spoken_seconds(timer_words(text))
+    if not seconds or not 1 <= seconds <= 31536000:
+        raise ValueError("Say how long, for example two hours or thirty minutes.")
+    return seconds
+
+
+def until(text, now):
+    """Next local occurrence, rejecting nonexistent wall times at spring forward."""
+    text = (
+        text.replace("a.m.", "am")
+        .replace("p.m.", "pm")
+        .replace("noon", "12pm")
+        .replace("midnight", "12am")
+    )
+    if ":" not in text:
+        clock = re.fullmatch(r"(.+?)\s*(am|pm)?", text)
+        if clock:
+            parts = timer_words(clock[1])
+            if len(parts) == 2 and all(x.isdigit() for x in parts):
+                text = parts[0] + ":" + parts[1].zfill(2) + (clock[2] or "")
+            elif len(parts) == 1:
+                text = parts[0] + (clock[2] or "")
+    m = re.fullmatch(r"(\d{1,2})(?::(\d\d))?\s*(am|pm)?", text)
+    if not m:
+        raise ValueError("Say a time like nine am or sixteen thirty.")
+    hour, minute = int(m[1]), int(m[2] or 0)
+    if m[3]:
+        if not 1 <= hour <= 12:
+            raise ValueError("Use a valid time.")
+        hour = hour % 12 + (12 if m[3] == "pm" else 0)
+    elif not m[2] and 1 <= hour <= 12:
+        raise ValueError("Please include AM or PM.")
+    if hour > 23 or minute > 59:
+        raise ValueError("Use a valid time.")
+    target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    for day in (0, 1):
+        wall = target + timedelta(days=day)
+        for fold in (0, 1):
+            stamp = wall.replace(fold=fold).timestamp()
+            if stamp > now.timestamp():
+                if datetime.fromtimestamp(stamp, now.tzinfo) != wall:
+                    raise ValueError("That time is skipped by the clock change.")
+                return stamp
+    raise ValueError("Please repeat the end time.")
+
+
+def parse(text, local, rooms, now):
+    """Recognise whole requests only. Never send malformed holds to ordinary power tools."""
+    words = " ".join(
+        text.lower()
+        .replace(",", " ")
+        .replace("a.m.", "am")
+        .replace("p.m.", "pm")
+        .strip(" .!?")
+        .split()
+    )
+    words = re.sub(
+        r"^(?:alexa )?(?:(?:can|would|could) you )?(?:please )?", "", words
+    ).removesuffix(" please")
+    words = re.sub(r"\blighting\b", "lights", words)
+    words = re.sub(r"^extend (?:the )?override ", "extend the light override ", words)
+    if not re.search(r"\blights?\b", words):
+        return None
+    targets = {key.replace("_", " "): key for key in rooms}
+    targets.update(ALIASES)
+    names = "|".join(map(re.escape, sorted(targets, key=len, reverse=True)))
+    match = re.match(
+        r"^(keep|leave|hold|turn|switch|put|extend|cancel|clear|resume|how long (?:are|will)|how much time is left on|when (?:do|will)) ",
+        words,
+    )
+    if not match:
+        return None
+    verb = match[1]
+    rest = words[match.end() :]
+    special = (
+        verb in ("extend", "cancel", "clear", "resume")
+        or "override" in rest
+        or "hold" in rest
+    )
+    timing = re.fullmatch(r"(.+?) (for|until|till|by) (.+)", rest)
+    ordinary = not special and not timing and verb in ("turn", "switch", "put")
+    if ordinary and not re.search(r"\b(?:on|off)\b", rest):
+        return None
+    if timing:
+        rest = timing[1]
+    prefix = re.match(r"^(on|off) ", rest)
+    if prefix:
+        rest = rest[prefix.end() :]
+    rest = rest.removeprefix("the ").removeprefix("automatic ")
+    rest = re.sub(r" (?:staying|stay|be|held|being held) (on|off)$", r" \1", rest)
+    rest = rest.removesuffix(" go back to automatic")
+    target = re.fullmatch(
+        rf"(?:(?P<room>{names}) )?lights?(?: (?:override|hold))?(?: (?P<state>on|off))?(?: in (?:the )?(?P<where>{names}))?(?: (?P<end>on|off))?",
+        rest,
+    )
+    if not target or (target["room"] and target["where"]):
+        if special or timing or verb in ("keep", "leave", "hold"):
+            raise ValueError(
+                "Name one room and say how long to keep the lights on or off."
+            )
+        return None
+    room = targets.get(target["room"] or target["where"], local)
+    if room not in rooms:
+        raise ValueError("Name a room with automatic lights.")
+    if verb.startswith(("how", "when")):
+        return room, "status", None
+    if verb in ("cancel", "clear", "resume") and not timing:
+        return room, "auto", None
+    if verb == "extend" and timing and timing[2] in ("by", "for"):
+        return room, "extend", duration(timing[3])
+    states = [s for s in (prefix and prefix[1], target["state"], target["end"]) if s]
+    if len(states) != 1 or special:
+        if ordinary:
+            return None
+        raise ValueError("Say keep the lights on or off and a duration.")
+    deadline = None
+    if timing and timing[3] not in ("cancelled", "canceled", "i cancel"):
+        if timing[2] == "for":
+            deadline = now.timestamp() + duration(timing[3])
+        elif timing[2] in ("until", "till"):
+            deadline = until(timing[3], now)
+        else:
+            raise ValueError("Say for a duration or until a time.")
+    return room, ("power_" if ordinary else "") + states[0], deadline
+
+
+class LightHolds:
+    def __init__(self, runtime, rooms):
+        for room, cfg in rooms.items():
+            if not re.fullmatch(r"[a-z0-9_]+", room) or any(
+                not re.fullmatch(domain + r"\.[a-z0-9_]+", cfg.get(key, ""))
+                for key, domain in [
+                    ("light", "light"),
+                    ("automation", "automation"),
+                    ("occupancy", "binary_sensor"),
+                    ("helper", "input_(?:boolean|select)"),
+                ]
+            ):
+                raise ValueError("Invalid lighting hold configuration")
+        self.runtime = runtime
+        self.hass = runtime.hass
+        self.rooms = rooms
+        self.store = Store(self.hass, 1, "echo_experience.light_holds")
+        self.active = {}
+        self.pending = {}
+        self.lock = asyncio.Lock()
+        self.closed = False
+
+    async def start(self, entry):
+        self.active = {
+            k: v
+            for k, v in (await self.store.async_load() or {}).items()
+            if k in self.rooms
+        }
+        for room in self.rooms:
+            self.publish(room)
+        entry.async_on_unload(self.close)
+        entry.async_on_unload(async_at_started(self.hass, self.restore))
+
+    @callback
+    def close(self):
+        self.closed = True
+        for cancel in self.pending.values():
+            cancel.cancel()
+        for room in self.rooms:
+            self.hass.states.async_remove("sensor.echo_hold_" + room)
+
+    async def restore(self, hass):
+        for room in list(self.active):
+            await self.reconcile(room)
+
+    def schedule(self, room, delay):
+        if old := self.pending.pop(room, None):
+            old.cancel()
+        if delay is not None and not self.closed:
+            self.pending[room] = self.hass.loop.call_later(
+                max(0, delay), lambda: self.hass.async_create_task(self.reconcile(room))
+            )
+
+    def publish(self, room):
+        item = self.active.get(room, {})
+        self.hass.states.async_set(
+            "sensor.echo_hold_" + room,
+            item.get("mode", "auto"),
+            {
+                "until": item.get("until"),
+                "friendly_name": room.replace("_", " ").title() + " lighting hold",
+            },
+        )
+
+    async def call(self, entity, service, context=None, **kwargs):
+        await self.hass.services.async_call(
+            entity.split(".")[0],
+            service,
+            dict(entity_id=entity, **kwargs),
+            blocking=True,
+            context=context,
+        )
+
+    def state(self, entity):
+        state = self.hass.states.get(entity)
+        return state.state if state else "unavailable"
+
+    async def reconcile(self, room):
+        async with self.lock:
+            item = self.active.get(room)
+            if self.closed or not item:
+                return
+            try:
+                end = item["until"]
+                if end and end <= time.time():
+                    await self.resume(room, None)
+                else:
+                    light = self.rooms[room]["light"]
+                    if self.state(light) not in ("on", "off"):
+                        raise ValueError("Light unavailable")
+                    if self.state(light) != item["mode"]:
+                        await self.call(light, "turn_" + item["mode"])
+                    self.schedule(room, end - time.time() if end else None)
+            except Exception:
+                _LOGGER.exception("Retrying lighting hold for %s", room)
+                self.schedule(room, 15)
+
+    async def save(self, room, item):
+        updated = dict(self.active)
+        if item:
+            updated[room] = item
+        else:
+            updated.pop(room, None)
+        await self.store.async_save(updated)
+        self.active = updated
+        self.publish(room)
+        self.schedule(
+            room, item["until"] - time.time() if item and item["until"] else None
+        )
+
+    async def resume(self, room, context):
+        cfg = self.rooms[room]
+        if self.state(cfg["automation"]) != "on" or self.state(
+            cfg["occupancy"]
+        ) not in ("on", "off"):
+            raise ValueError("Room automation or occupancy is unavailable.")
+        helper = cfg["helper"]
+        if self.state(helper) in ("unknown", "unavailable") or self.state(
+            cfg["light"]
+        ) not in ("on", "off"):
+            raise ValueError("Room lighting controls are unavailable.")
+        if helper.startswith("input_boolean.") and self.state(helper) == "on":
+            await self.call(helper, "turn_off", context)
+        if helper.startswith("input_select.") and self.state(helper) != "on":
+            await self.call(helper, "select_option", context, option="on")
+        if room == "kitchen" and self.state("timer.kitchen_lights_vacancy") == "active":
+            await self.call("timer.kitchen_lights_vacancy", "cancel", context)
+        previous = self.active.get(room)
+        await self.save(room, None)
+        try:
+            await self.call(
+                cfg["automation"],
+                "trigger",
+                context,
+                skip_condition=False,
+                variables={"echo_resume": True},
+            )
+        except Exception:
+            await self.save(room, previous)
+            raise
+
+    def describe(self, room):
+        name = room.replace("_", " ").title()
+        item = self.active.get(room)
+        if not item:
+            helper = self.rooms[room]["helper"]
+            blocked = self.state(helper) == (
+                "off" if helper.startswith("input_select.") else "on"
+            )
+            if (
+                room == "kitchen"
+                and self.state("input_select.kitchen_diner_lights_mode") == "off"
+            ):
+                blocked = True
+            return (
+                f"{name} lights are held off until turned on."
+                if blocked
+                else f"{name} lights are automatic."
+            )
+        mode = item["mode"]
+        if not item["until"]:
+            return f"{name} lights are staying {mode} until cancelled."
+        end = datetime.fromtimestamp(item["until"], dt.DEFAULT_TIME_ZONE)
+        stamp = end.strftime(
+            "%H:%M" if end.date() == dt.now().date() else "%A at %H:%M"
+        )
+        remaining = math.ceil(item["until"] - time.time())
+        if remaining <= 0:
+            return f"{name} lighting is waiting to resume automatic control."
+        if remaining < 60:
+            return f"{name} lights are staying {mode} for {remaining} more second{'s' if remaining != 1 else ''}."
+        mins = math.ceil(remaining / 60)
+        return f"{name} lights are staying {mode} until {stamp}, {mins} minute{'s' if mins != 1 else ''} remaining."
+
+    async def run(self, room, op, end, context):
+        if room not in self.rooms or op not in (
+            "status",
+            "auto",
+            "on",
+            "off",
+            "extend",
+            "power_on",
+            "power_off",
+        ):
+            raise ValueError("Choose a room and a lighting action.")
+        cfg = self.rooms[room]
+        if context and context.user_id:
+            user = await self.hass.auth.async_get_user(context.user_id)
+            policy = POLICY_READ if op == "status" else POLICY_CONTROL
+            if not user or any(
+                not user.permissions.check_entity(cfg[k], policy)
+                for k in ("light", "automation", "helper")
+            ):
+                raise ValueError("No permission for this room.")
+        async with self.lock:
+            if self.closed:
+                raise ValueError("Lighting controls are reloading.")
+            current = self.active.get(room)
+            if op == "status":
+                return self.describe(room)
+            if op == "auto":
+                await self.resume(room, context)
+                return self.describe(room)
+            if op == "power_on":
+                await self.resume(room, context)
+                await self.call(cfg["light"], "turn_on", context)
+                return room.replace("_", " ").title() + " lights on."
+            if op == "power_off":
+                op = "off"
+                end = None
+            extend = op == "extend"
+            if extend:
+                if (
+                    not current
+                    or not current["until"]
+                    or current["until"] <= time.time()
+                ):
+                    raise ValueError("There is no timed lighting override to extend.")
+                if not end or end <= 0:
+                    raise ValueError("Say how long to extend the override.")
+                end += current["until"]
+                op = current["mode"]
+            if end is not None and not 0 < end - time.time() <= 31536000:
+                raise ValueError("Choose a future time within a year.")
+            light = cfg["light"]
+            if (
+                self.state(light) not in ("on", "off")
+                or self.state(cfg["automation"]) != "on"
+            ):
+                raise ValueError("The room lights or automation are unavailable.")
+            await self.save(room, {"mode": op, "until": end})
+            try:
+                if not extend and self.state(light) != op:
+                    await self.call(light, "turn_" + op, context)
+            except Exception:
+                await self.save(room, current)
+                raise
+            return self.describe(room)
+
+    async def replace_for_power(self, entity):
+        async with self.lock:
+            for room in list(self.active):
+                if self.rooms[room]["light"] == entity:
+                    await self.save(room, None)
+
+    async def voice(self, user_input):
+        runtime = self.runtime
+        origin = user_input.device_id
+        if not origin:
+            return None
+        try:
+            p = runtime.profile_for_device(origin)
+            if not p:
+                return None
+            parsed = parse(user_input.text, p.get("area_id"), self.rooms, dt.now())
+            if parsed:
+                room, op, _ = parsed
+                if op.startswith("power_") and (
+                    room in runtime.lighting_rules or room not in self.active
+                ):
+                    return None
+                runtime.voice_area(p, origin, require_area=False)
+                return await self.run(*parsed, user_input.context)
+        except ValueError as err:
+            return str(err)
+        except Exception:
+            _LOGGER.exception("Could not apply lighting hold")
+            return "I could not change the lighting override."
+        return None

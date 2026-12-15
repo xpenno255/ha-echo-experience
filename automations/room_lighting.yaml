@@ -512,6 +512,7 @@ variables:
   vacancy_delay: !input vacancy_delay
   mode_helper: !input mode_helper
   override_helper: !input override_helper
+  hold_sensor: "{{ 'sensor.echo_hold_' ~ override_helper.split('.')[1].removesuffix('_lights_override') }}"
   lights: !input lights
   off_scene: !input off_scene
   snap_seconds: !input transition
@@ -662,6 +663,8 @@ actions:
     then:
       - delay:
           seconds: "{{ range(2, 25) | random }}"
+  - condition: template
+    value_template: "{{ states(hold_sensor) not in ['on','off'] }}"
   - alias: Apply the requested level or room scene, then resume normal vacancy handling
     if: "{{ voice_on and not replaying and is_state(override_helper, 'off') }}"
     then:
@@ -729,6 +732,8 @@ actions:
       sequence:
         - delay:
             seconds: "{{ repeat.item.wait }}"
+        - condition: template
+          value_template: "{{ states(hold_sensor) not in ['on','off'] }}"
         - choose:
             - alias: A scene applies
               conditions:

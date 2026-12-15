@@ -1,4 +1,72 @@
 {
+  "lighting_holds": {
+    "kitchen": {
+      "light": "light.kitchen_diner_lights_all",
+      "automation": "automation.kitchen_diner_lights_apply_mode",
+      "occupancy": "binary_sensor.kitchen_diner_occupancy",
+      "helper": "input_boolean.kitchen_lights_override"
+    },
+    "study": {
+      "light": "light.study",
+      "automation": "automation.auto_lights_study",
+      "occupancy": "binary_sensor.study_occupancy",
+      "helper": "input_boolean.study_lights_override"
+    },
+    "living_room": {
+      "light": "light.living_room_lights_all",
+      "automation": "automation.living_room_lights_apply_mode",
+      "occupancy": "binary_sensor.living_room_occupancy",
+      "helper": "input_boolean.living_room_lights_override"
+    },
+    "bedroom": {
+      "light": "light.bedroom",
+      "automation": "automation.auto_bedroom_lights",
+      "occupancy": "binary_sensor.bedroom_occupancy",
+      "helper": "input_select.bedroom_lights_mode"
+    },
+    "studio": {
+      "light": "light.studio_lights",
+      "automation": "automation.auto_lights_studio",
+      "occupancy": "binary_sensor.studio_occupancy",
+      "helper": "input_boolean.studio_lights_override"
+    },
+    "hall": {
+      "light": "light.hall_lights",
+      "automation": "automation.auto_hall_lights",
+      "occupancy": "binary_sensor.hall_occupancy",
+      "helper": "input_boolean.hall_lights_override"
+    },
+    "landing": {
+      "light": "light.landing_lights",
+      "automation": "automation.auto_landing_lights",
+      "occupancy": "binary_sensor.landing_occupancy",
+      "helper": "input_boolean.landing_lights_override"
+    },
+    "utility": {
+      "light": "light.utility_lights",
+      "automation": "automation.auto_utility_lights",
+      "occupancy": "binary_sensor.utility_occupancy",
+      "helper": "input_boolean.utility_lights_override"
+    },
+    "garage": {
+      "light": "light.garage_lights",
+      "automation": "automation.auto_garage_lights",
+      "occupancy": "binary_sensor.garage_occupancy",
+      "helper": "input_boolean.garage_lights_override"
+    },
+    "bedroom_2": {
+      "light": "light.bedroom_2_lights",
+      "automation": "automation.auto_lights_bedroom_2",
+      "occupancy": "binary_sensor.bedroom_2_occupancy",
+      "helper": "input_boolean.bedroom_2_lights_override"
+    },
+    "front_garden": {
+      "light": "light.front_garden_lights",
+      "automation": "automation.auto_lights_front_garden",
+      "occupancy": "binary_sensor.front_garden_occupancy",
+      "helper": "input_boolean.front_garden_lights_override"
+    }
+  },
   "devices": [
     {
       "id": "echo_show_8",
@@ -71,6 +139,11 @@
   },
   "christmas_light": "light.govee_xmas_tree_lights",
   "lighting_overrides": {
+    "kitchen": {
+      "light": "light.kitchen_diner_lights_all",
+      "automation": "automation.kitchen_diner_lights_apply_mode",
+      "settle_seconds": 0
+    },
     "study": {"light": "light.study", "automation": "automation.auto_lights_study"},
     "living_room": {
       "light": "light.living_room_lights_all",

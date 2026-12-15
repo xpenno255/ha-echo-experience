@@ -23,6 +23,8 @@ actions:
            and echo_lights.action == 'on' }}
   - if: "{{ is_state('input_select.bedroom_lights_mode', 'off') }}"
     then:
+      - condition: template
+        value_template: "{{ states('sensor.echo_hold_bedroom') not in ['on','off'] }}"
       - action: light.turn_off
         target:
           entity_id: light.bedroom
@@ -34,6 +36,8 @@ actions:
   - choose:
       - conditions: "{{ voice_on and echo_lights.brightness_pct is defined }}"
         sequence:
+          - condition: template
+            value_template: "{{ states('sensor.echo_hold_bedroom') not in ['on','off'] }}"
           - action: light.turn_on
             target:
               entity_id: light.bedroom
@@ -43,6 +47,8 @@ actions:
           {{ voice_on or is_state('input_select.bedroom_lights_mode', 'reading')
              or is_state('binary_sensor.bedroom_occupancy', 'on') }}
         sequence:
+          - condition: template
+            value_template: "{{ states('sensor.echo_hold_bedroom') not in ['on','off'] }}"
           - action: scene.turn_on
             target:
               entity_id: scene.bedroom_lights
@@ -65,6 +71,8 @@ actions:
   - condition: state
     entity_id: binary_sensor.bedroom_occupancy
     state: "off"
+  - condition: template
+    value_template: "{{ states('sensor.echo_hold_bedroom') not in ['on','off'] }}"
   - action: light.turn_off
     target:
       entity_id: light.bedroom

@@ -1,0 +1,8 @@
+# Replace only the actions of the existing Kitchen dimmer. Retain its four ZHA triggers.
+- action: automation.trigger
+  target:
+    entity_id: automation.kitchen_diner_lights_apply_mode
+  data:
+    skip_condition: false
+    variables:
+      room_mode: "{{ {'turn_on':'normal', 'dim_up':'evening', 'dim_down':'night', 'turn_off':'off'}[trigger.id] }}"

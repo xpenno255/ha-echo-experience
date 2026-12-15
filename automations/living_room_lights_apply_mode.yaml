@@ -74,6 +74,8 @@ actions:
   - condition: trigger
     id: tv_off
   then:
+  - condition: template
+    value_template: "{{ states('sensor.echo_hold_living_room') not in ['on','off'] }}"
   - action: light.turn_off
     target:
       entity_id: light.tv_cabinet_light_strip
@@ -97,6 +99,8 @@ actions:
       action: "{{ echo_lights.action }}"
   - if: "{{ echo_lights.action == 'off' }}"
     then:
+    - condition: template
+      value_template: "{{ states('sensor.echo_hold_living_room') not in ['on','off'] }}"
     - action: light.turn_off
       target:
         entity_id: light.living_room_lights_all
@@ -105,6 +109,8 @@ actions:
     - stop: Voice off includes the TV cabinet strip
   - if: "{{ voice_on and echo_lights.brightness_pct is defined }}"
     then:
+    - condition: template
+      value_template: "{{ states('sensor.echo_hold_living_room') not in ['on','off'] }}"
     - action: light.turn_on
       target:
         # Match the room scenes. The TV controls its own cabinet strip.
@@ -123,6 +129,8 @@ actions:
       {% elif mode == 'movie' %}scene.living_room_lights_movie
       {% elif states('media_player.lg_webos_smart_tv') in ['on', 'idle', 'playing', 'paused'] %}scene.living_room_auto_tv_lights
       {% else %}scene.living_room_all_lights_normal{% endif %}
+- condition: template
+  value_template: "{{ states('sensor.echo_hold_living_room') not in ['on','off'] }}"
 - action: scene.turn_on
   target:
     entity_id: "{{ target_scene }}"
@@ -135,6 +143,8 @@ actions:
   then:
   - delay:
       seconds: 90
+  - condition: template
+    value_template: "{{ states('sensor.echo_hold_living_room') not in ['on','off'] }}"
   - action: scene.turn_on
     target:
       entity_id: "{{ target_scene }}"

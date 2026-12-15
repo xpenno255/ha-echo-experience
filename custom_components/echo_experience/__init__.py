@@ -33,6 +33,7 @@ from .handoff import WakeHandoff
 from .areas import AreaRouter
 from .core import room_config, lighting_rules
 from . import assist, lighting, power
+from .light_holds import LightHolds
 
 DOMAIN='echo_experience'
 EVENT='echo_experience_update'
@@ -58,6 +59,9 @@ async def async_setup_entry(hass, entry):
     native.derive_identities(hass,runtime.profiles)
     if config.get('area_routing'):
         AreaRouter(runtime,config['area_routing']).start(entry)
+    if config.get('lighting_holds'):
+        runtime.holds=LightHolds(runtime,config['lighting_holds'])
+        await runtime.holds.start(entry)
     hass.data[DOMAIN]=runtime
     version=await hass.async_add_executor_job(integration_version,hass)
     # The card, its resource, the dashboard and the stop route ship with the integration. A failure in one is a
@@ -135,6 +139,7 @@ class Experience:
         self.results={}
         self.forecasts={}
         self.locks={}
+        self.holds=None
         self.lighting_rules=lighting_rules(config)
         self.assist_areas=set(config.get('assist_areas', []))
         self.televisions=config.get('televisions',{})
@@ -236,7 +241,7 @@ class Experience:
                 'identities':[{k:v for k,v in i.items() if k!='node'} for i in identities(p)]}
 
     def snapshot(self,p):
-        return {'profile':p,'timers':self.timers(p),'ringing':self.ringing_timers(p),'result':self.results.get(p['id']),
+        return {'profile':p,'hold_rooms':{k:v['light'] for k,v in self.holds.rooms.items()} if self.holds else {},'timers':self.timers(p),'ringing':self.ringing_timers(p),'result':self.results.get(p['id']),
                 'music_player':self.music_players.get(p['id'],p['music_player']),
                 'forecast':self.forecasts.get(p['weather']),'runtime':self.runtime_info(p)}
 
@@ -638,8 +643,23 @@ class Experience:
             # Playback still goes ahead; the result reports the queue's real shuffle state.
             _LOGGER.warning('Could not set shuffle on %s',entity_id,exc_info=True)
 
+    def relay_control(self,p,origin):
+        """A configured input may control its room directly when the screen is down."""
+        if (not origin or not p or p.get('area_id') not in self.assist_areas
+                or p.get('relay',{}).get('fallback_agent')!='conversation.echo_home'
+                or self.profile_for_input(origin)!=p):
+            return None
+        matches=[s for s in input_satellites(p) if self.device_of(s)==origin]
+        if len(matches)!=1:return None
+        entry=er.async_get(self.hass).async_get(matches[0])
+        if not entry or er.async_get_effective_area_id(self.hass,entry)!=p['area_id']:
+            return None
+        return matches[0]
+
     def voice_area(self,p,origin,*,require_area=True):
         ident=match_identity(p,device_id=origin)
+        if not ident and (source:=self.relay_control(p,origin)):
+            ident={'satellite':source}
         if not ident or self.profile(p['id'])!=p:
             raise ValueError('Unknown satellite or room')
         registry=er.async_get(self.hass)
@@ -698,6 +718,8 @@ class Experience:
                                 for k in ('helper','automation') if k in rule):
                     raise ValueError('No permission to control the room lighting')
             check_route()
+            if self.holds:
+                await self.holds.replace_for_power(route.entity)
             service=await lighting.apply(self.hass,route.area,rule,route.entity,route.action,brightness,context,check_route)
             return {'status':'request_accepted','entity_id':route.entity,'service':service}
 
@@ -747,10 +769,14 @@ class Experience:
                 if self.voice_area(p,origin)!=local or self.resolve_light(area,pinned)!=light:
                     raise ValueError('Room changed, please try again')
             check_route()
+            if self.holds:
+                await self.holds.replace_for_power(light)
             service=await lighting.apply(self.hass,area,rule,light,action,args.get('brightness_pct'),context,check_route)
             return {'status':'request_accepted','entity_id':light,'service':service}
 
     async def execute(self,p,action,args,context=None,origin=None):
+        if action in ('power','lights') and self.relay_control(p,origin):
+            return await self.assist_power(p,args,context,origin)
         if p.get('voice_output') and (self.profile(p['id'])!=p or (origin and origin not in device_ids(p))):
             raise ValueError('Room changed, please try again')
         if action in ('power','lights') and p.get('area_id') in self.assist_areas:
@@ -1005,6 +1031,17 @@ class ExperienceAPI(llm.API):
                 tools.append(ActionTool(self.runtime,p,'echo_lights',description,schema))
             if not p.get('screenless'):
                 tools.append(ActionTool(self.runtime,p,'echo_show','Open a view on THIS Echo when asked to show the home screen, timers, music, weather, guides or home controls.',{vol.Required('view'):vol.In(VIEWS)}))
+        elif getattr(context,'agent_id',None)=='conversation.echo_home' and context.device_id:
+            # Direct fallback on an input Dot keeps timers and screen tools with the Show.
+            room=self.runtime.profile_for_input(context.device_id)
+            if self.runtime.relay_control(room,context.device_id):
+                tools.extend([
+                    ActionTool(self.runtime,room,'echo_power','Switch a TV or light on or off by Assist name or room. No arguments.',{}),
+                    ActionTool(self.runtime,room,'echo_lights','Set light power or brightness in this or a named room.',{
+                        vol.Required('action'):vol.In(['on','off']),
+                        vol.Optional('brightness_pct'):vol.All(vol.Coerce(int),vol.Range(min=0,max=100)),
+                        vol.Optional('room'):vol.In(list(self.runtime.lighting_rules))}),
+                ])
         return llm.APIInstance(api=self,api_prompt='Use Echo tools for this satellite\'s weather, music and conversions. Use echo_timer for timers and native Assist intents for home commands. A finished timer whose alarm is sounding is listed under ringing, not timers: for stop, dismiss, silence or cancel while it rings use echo_timer operation cancel or dismiss (naming it if given) and confirm only when the result status is dismissed. Use echo_guide for appliance instructions. Never substitute guessed manual instructions or forecast data.',llm_context=context,tools=tools)
 
 def access(hass,connection,slug,policy):
@@ -1060,12 +1097,21 @@ async def ws_subscribe(hass,connection,msg):
     connection.subscriptions[msg['id']]=hass.bus.async_listen(EVENT,event)
     connection.send_result(msg['id'])
 
-@websocket_api.websocket_command({vol.Required('type'):'echo_experience/action',vol.Required('device'):str,vol.Required('action'):vol.In(['weather','music','convert','show','timer']),vol.Optional('args',default={}):dict})
+@websocket_api.websocket_command({vol.Required('type'):'echo_experience/action',vol.Required('device'):str,vol.Required('action'):vol.In(['weather','music','convert','show','timer','lighting_hold']),vol.Optional('args',default={}):dict})
 @websocket_api.async_response
 async def ws_action(hass,connection,msg):
     try:
         runtime,p=access(hass,connection,msg['device'],POLICY_CONTROL)
-        if msg['action']=='timer' and msg['args'].get('operation')=='dismissed':result=runtime.display_report(p,msg['args'])
+        if msg['action']=='lighting_hold' and runtime.holds:
+            args=msg['args']
+            minutes=args.get('minutes')
+            op=args.get('operation')
+            if minutes is not None and (type(minutes)!=int or not 1<=minutes<=525600):
+                raise ValueError('Enter a positive number of minutes.')
+            end=minutes*60 if minutes else None
+            if end and op in ('on','off'):end+=time.time()
+            result={'message':await runtime.holds.run(args['room'],op,end,connection.context(msg))}
+        elif msg['action']=='timer' and msg['args'].get('operation')=='dismissed':result=runtime.display_report(p,msg['args'])
         else:result=await runtime.execute(p,msg['action'],msg['args'],connection.context(msg))
         connection.send_result(msg['id'],result)
     except Exception as err:

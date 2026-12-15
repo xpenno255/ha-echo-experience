@@ -1,5 +1,13 @@
 # Changes
 
+## 0.19.0 - Room lighting holds
+
+- Keep room lights on or off for a duration, until a local time or until cancelled. Check, extend and resume from the Echo or its Controls view. Install the matching room controller guards, lighting_holds profiles and Echo Home fork, then restart Core and refresh the display.
+
+## 0.18.1 - Relay fallback controls
+
+- When the Show is unavailable, a configured relay input in the same Assist room can use Echo Home's light and TV controls. The conversation fork can now give the same Brief Mode acknowledgement on the Dot. Restart Core to load the update.
+
 ## 0.18.0 - Room lighting automations
 
 - Rooms can delegate voice lighting to their existing Home Assistant automation. The Bedroom uses its normal scene and restarts the 30-second vacancy delay even when someone asks for lights in an empty room. Reading mode and explicit brightness levels are preserved.

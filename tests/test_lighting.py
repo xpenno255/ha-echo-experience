@@ -15,6 +15,7 @@ from custom_components.echo_experience import lighting
 class LightingTest(IsolatedAsyncioTestCase):
     def setUp(self):
         config = json.loads((Path(__file__).parents[1] / 'profiles.json').read_text())
+        self.show = next(p for p in config['devices'] if p['id'] == 'echo_show_8')
         self.helper = 'input_boolean.study_lights_override'
         self.states = {}
         self.entities = {}
@@ -155,6 +156,21 @@ class LightingTest(IsolatedAsyncioTestCase):
             {'entity_id': 'light.bedroom', 'action': 'on', 'brightness_pct': 35},
             {'entity_id': 'light.bedroom', 'action': 'off'},
             {'entity_id': 'light.bedroom', 'action': 'on'}])
+
+    async def test_kitchen_show_and_named_kitchen_use_the_same_controller(self):
+        helper = 'input_boolean.kitchen_lights_override'
+        group = 'light.kitchen_diner_lights_all'
+        self.automation = 'automation.kitchen_diner_lights_apply_mode'
+        for entity in (group, helper, self.automation):
+            self.add(entity, 'kitchen')
+        self.states[self.automation].state = 'on'
+        self.entities[self.show['satellite']] = NS(device_id=self.show['device_id'], area_id='kitchen',
+                                                   domain='assist_satellite', disabled_by=None)
+        await self.ask('off', device=self.show['device_id'])
+        await self.ask('on', 'Set the Kitchen lights to 35 percent', 'desk', brightness_pct=35)
+        self.assertEqual(self.calls, [(helper, 'turn_on', None), (helper, 'turn_off', None)])
+        self.assertEqual(self.triggers, [{'entity_id': group, 'action': 'off'},
+                                         {'entity_id': group, 'action': 'on', 'brightness_pct': 35}])
 
     async def test_repeated_and_named_voice_commands_retrigger_controller(self):
         await self.ask('on', 'Turn on the bedroom lights', 'desk')

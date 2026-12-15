@@ -227,5 +227,15 @@ let ambient=new sandbox.Card();ambient.config={device:'kitchen',ambient:true};am
   eq(idle('answer',{playing:true}),'music','with music playing an idle answer goes to the player');eq(idle('home'),null,'home stays home');
   const fresh=new sandbox.Card();fresh.config={device:'kitchen'};fresh.data={profile:{},timers:[]};fresh._hass={states:{}};fresh.view='answer';fresh.touched=0;
   fresh.result={timestamp:Date.now()/1000};eq(fresh.idleReturn(),null,'a just-published result counts as activity');}
+ {const c=new sandbox.Card();c.config={device:'kitchen'};
+  c.data={profile:{area_id:'kitchen'},hold_rooms:{kitchen:'light.kitchen',utility:'light.utility_lights'}};
+  c._hass={states:{'sensor.echo_hold_kitchen':{state:'off',attributes:{until:Date.now()/1000+600}}}};
+  c.render=()=>{}; c.action=(name,args)=>({name,...args});
+  eq(c.lightingPanel().includes('Held off until'),true,'room hold shows its end time');
+  eq(c.lightingPanel().includes('Utility'),true,'room selector lists other configured rooms');
+  c.click('hold-time:120');eq(c.click('hold:on:kitchen').minutes,120,'two hour hold');
+  c.click('hold-time:0');eq(c.click('hold:off:kitchen').minutes,null,'indefinite off');
+  eq(c.click('hold:extend:kitchen').minutes,30,'extend the deadline');
+  eq(c.click('hold:auto:kitchen').operation,'auto','resume normal lighting');}
  console.log(`${56+added} frontend behaviour assertions passed`);
 })().catch(err=>{console.error(err);process.exit(1);});

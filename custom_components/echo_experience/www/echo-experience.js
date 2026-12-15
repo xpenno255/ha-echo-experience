@@ -80,7 +80,7 @@ class EchoExperienceCard extends HTMLElement {
   getCardSize(){return 8;}
   set hass(hass){const before=this._hass;this._hass=hass;
     if(this.isConnected && this.config && (!this.connection || this.connection!==hass.connection))this.connect();
-    if(this.data){const p=this.data.profile;this.syncPlayback();const watched=[p.satellite,p.native?.satellite,p.weather,p.kiosk_hold,this.player,this.activePlayer,...(p.native_players||[]),...(p.controls||[])];if(watched.some(e=>before?.states[e]!==hass.states[e]))this.render();}
+    if(this.data){const p=this.data.profile;this.syncPlayback();const watched=[p.satellite,p.native?.satellite,p.weather,p.kiosk_hold,this.player,this.activePlayer,...(p.native_players||[]),...(p.controls||[]),...Object.keys(this.data.hold_rooms||{}).flatMap(k=>['sensor.echo_hold_'+k,'input_boolean.'+k+'_lights_override','input_select.'+(k==='kitchen'?'kitchen_diner':k)+'_lights_mode'])];if(watched.some(e=>before?.states[e]!==hass.states[e]))this.render();}
   }
   syncPlayback(){
     if(this.config?.ambient||!this.data)return;
@@ -180,6 +180,7 @@ class EchoExperienceCard extends HTMLElement {
     for(const t of this.data?.timers||[])this.shadowRoot.querySelectorAll(`[data-countdown="${CSS.escape(t.id)}"]`).forEach(el=>el.textContent=duration(this.remaining(t)));
     // Song position advances from HA's own timestamps; nothing is re-rendered or re-sampled here.
     this.shadowRoot.querySelectorAll('[data-progress]').forEach(el=>{const pos=this.position(el.dataset);const bar=el.querySelector('i'),label=el.parentElement?.querySelector('[data-elapsed]');if(bar)bar.style.width=`${pos/Number(el.dataset.dur)*100}%`;if(label)label.textContent=duration(pos);el.setAttribute('aria-valuenow',String(Math.round(pos)));});
+    this.shadowRoot.querySelectorAll('[data-hold-end]').forEach(el=>el.textContent=duration(Math.max(0,Number(el.dataset.holdEnd)-Date.now()/1000)));
     this.checkRinging();
     const back=this.idleReturn();if(back){this.view=back;this.render();}
   }
@@ -315,6 +316,28 @@ class EchoExperienceCard extends HTMLElement {
     // Single-setpoint thermostats only; heat_cool ranges and "off" are shown but not adjusted here.
     const adjustable=available&&!['off','heat_cool'].includes(s.state)&&(Number(a.supported_features)&1)===1&&a.temperature!=null&&Number.isFinite(target)&&a.target_temp_low==null&&a.target_temp_high==null&&Number.isFinite(min)&&Number.isFinite(max);
     return {s,a,unit,available,target,min,max,step,adjustable};}
+  lightingPanel(){
+    const rooms=this.data.hold_rooms;
+    if(!rooms||!Object.keys(rooms).length)return '';
+    const p=this.data.profile;
+    const room=this.holdRoom||p.area_id||Object.keys(rooms)[0];
+    const selected=rooms[room]?room:Object.keys(rooms)[0];
+    const name=k=>k.replaceAll('_',' ').replace(/\b\w/g,c=>c.toUpperCase());
+    const states=this._hass.states;
+    const sensor=states['sensor.echo_hold_'+selected],end=sensor?.attributes?.until;
+    const held=['on','off'].includes(sensor?.state);
+    const blocked=states['input_boolean.'+selected+'_lights_override']?.state==='on'||
+      states['input_select.'+(selected==='kitchen'?'kitchen_diner':selected)+'_lights_mode']?.state==='off';
+    const status=held?'Held '+sensor.state+(end?' until '+new Date(end*1000).toLocaleString('en-GB',{weekday:'short',hour:'2-digit',minute:'2-digit'}):' until cancelled'):blocked?'Held off':'Automatic';
+    const minutes=this.holdMinutes??30;
+    return `<section class="hold-panel" aria-label="Lighting override">
+      <div class="hold-line"><select aria-label="Lighting room" id="hold-room">${Object.keys(rooms).map(k=>`<option value="${esc(k)}" ${selected===k?'selected':''}>${esc(name(k))}</option>`).join('')}</select>
+      <b>${esc(status)}</b>${end?`<span data-hold-end="${Number(end)}">${duration(Math.max(0,end-Date.now()/1000))}</span>${this.button('Extend by 30 minutes','hold:extend:'+selected,'+30 min')}`:''}
+      ${this.button('Resume automatic lighting','hold:auto:'+selected,'Resume auto','quiet')}</div>
+      <div class="hold-line">${[[15,'15 min'],[30,'30 min'],[60,'1 hr'],[120,'2 hr'],[240,'4 hr'],[0,'Until cancelled'],[-1,'Custom']].map(([n,t])=>this.button(t,'hold-time:'+n,t,n===minutes?'selected':'quiet',`aria-pressed="${n===minutes}"`)).join('')}
+      ${minutes===-1?`<input id="hold-custom" type="number" min="1" max="525600" aria-label="Custom minutes" value="${Number(this.holdCustom||45)}"> min`:''}
+      ${this.button('Keep lights on','hold:on:'+selected,'Keep on','hold-on')}${this.button('Keep lights off','hold:off:'+selected,'Keep off')}</div></section>`;
+  }
   controls(){const ids=this.data.profile.controls||[],st=this._hass.states,name=id=>st[id]?.attributes?.friendly_name||id;
     const lights=ids.filter(id=>id.startsWith('light.')),climates=ids.filter(id=>id.startsWith('climate.')),other=ids.filter(id=>!lights.includes(id)&&!climates.includes(id));
     const prefix=commonPrefix(lights.map(name));const info=(id,label)=>this.button(`${label} details`,`info:${id}`,icon('dots-vertical'),'tile-info');
@@ -325,8 +348,12 @@ class EchoExperienceCard extends HTMLElement {
       const cur=Number(a.current_temperature),fmt=v=>Number.isInteger(c.step)?String(Math.round(v)):v.toFixed(1);
       return `<li class="tile heat${heating?' is-heating':''}${c.available?'':' is-unavailable'}"><div class="heat-top"><h3>${esc(label)}</h3>${info(id,label)}</div><p class="heat-state">${icon(heating?'fire':'thermostat')}<span>${esc(state)}</span></p><p class="heat-now"><span class="visually-hidden">Now </span>${a.current_temperature!=null&&Number.isFinite(cur)?`${cur.toFixed(1)}<span>${esc(c.unit)}</span>`:'—'}</p>${c.adjustable?`<div class="heat-set">${this.button(`Lower ${label} target`,`heat:${id}:-1`,icon('minus'),'round small',c.target-c.step<c.min-1e-9?'disabled':'')}<p class="heat-target"><span>Set to</span><b>${fmt(c.target)}${esc(c.unit)}</b></p>${this.button(`Raise ${label} target`,`heat:${id}:1`,icon('plus'),'round small',c.target+c.step>c.max+1e-9?'disabled':'')}</div>`:a.target_temp_low!=null&&a.target_temp_high!=null?`<p class="heat-target"><span>Range</span><b>${esc(a.target_temp_low)}–${esc(a.target_temp_high)}${esc(c.unit)}</b></p>`:''}</li>`;};
     const generic=id=>{const s=st[id];return `<li class="tile">${this.button(`${name(id)}, ${s?.state||'unavailable'}. Show details`,`info:${id}`,`${icon(s?.attributes?.icon?.replace('mdi:','')||'information-outline')}<b>${esc(name(id))}</b><span>${esc(s?.state||'Unavailable')}</span>`,'tile-main')}</li>`;};
-    return `${this.head('Controls')}<div class="view-body controls">${!ids.length?'<p class="muted">Room controls can be assigned in this Echo’s profile.</p>':''}${lights.length?`<section class="ctl-group" aria-labelledby="ctl-lights"><h2 id="ctl-lights">${prefix?esc(prefix)+' lights':'Lights'}</h2><ul class="light-grid">${lights.map(light).join('')}</ul></section>`:''}${climates.length?`<section class="ctl-group" aria-labelledby="ctl-heat"><h2 id="ctl-heat">Heating</h2><ul class="heat-grid">${climates.map(heat).join('')}</ul></section>`:''}${other.length?`<section class="ctl-group" aria-labelledby="ctl-other"><h2 id="ctl-other">Other</h2><ul class="light-grid">${other.map(generic).join('')}</ul></section>`:''}${this.hint('Turn on the lights.')}</div>`;}
-  toggleLight(id){const s=this._hass.states[id];if(!s||!['on','off'].includes(s.state))return;return this.service('light',s.state==='on'?'turn_off':'turn_on',{entity_id:id});}
+    return `${this.head('Controls')}<div class="view-body controls">${this.lightingPanel()}${!ids.length?'<p class="muted">Room controls can be assigned in this Echo’s profile.</p>':''}${lights.length?`<section class="ctl-group" aria-labelledby="ctl-lights"><h2 id="ctl-lights">${prefix?esc(prefix)+' lights':'Lights'}</h2><ul class="light-grid">${lights.map(light).join('')}</ul></section>`:''}${climates.length?`<section class="ctl-group" aria-labelledby="ctl-heat"><h2 id="ctl-heat">Heating</h2><ul class="heat-grid">${climates.map(heat).join('')}</ul></section>`:''}${other.length?`<section class="ctl-group" aria-labelledby="ctl-other"><h2 id="ctl-other">Other</h2><ul class="light-grid">${other.map(generic).join('')}</ul></section>`:''}${this.hint('Turn on the lights.')}</div>`;}
+  toggleLight(id){const s=this._hass.states[id];if(!s||!['on','off'].includes(s.state))return;
+    const room=Object.keys(this.data.hold_rooms||{}).find(k=>this.data.hold_rooms[k]===id);
+    if(room&&['on','off'].includes(this._hass.states['sensor.echo_hold_'+room]?.state))
+      return this.action('lighting_hold',{room,operation:s.state==='on'?'power_off':'power_on'});
+    return this.service('light',s.state==='on'?'turn_off':'turn_on',{entity_id:id});}
   stepClimate(id,direction){if(!id.startsWith('climate.'))return;const c=this.climateInfo(id);if(!c.adjustable)return;
     const next=Math.round((c.target+Math.sign(direction)*c.step)/c.step)*c.step,value=Number(Math.min(c.max,Math.max(c.min,next)).toFixed(2));
     if(value===c.target)return;return this.service('climate','set_temperature',{entity_id:id,temperature:value});}
@@ -346,6 +373,10 @@ class EchoExperienceCard extends HTMLElement {
     // Artwork that fails to load is remembered (bounded) and replaced by the fallback on the next render.
     this.shadowRoot.querySelectorAll('img[data-art]').forEach(img=>img.onerror=()=>{if(this.failedArt.has(img.dataset.art))return;this.failedArt.add(img.dataset.art);if(this.failedArt.size>20)this.failedArt.delete(this.failedArt.values().next().value);this.render();});
     const form=(id,fn)=>{const f=this.shadowRoot.getElementById(id);if(f)f.onsubmit=e=>{e.preventDefault();const values=Object.fromEntries(new FormData(f));f.querySelectorAll('input,select').forEach(el=>el.blur());fn(values);};};
+    const room=this.shadowRoot.getElementById('hold-room');
+    if(room)room.onchange=()=>{this.holdRoom=room.value;room.blur();this.render();};
+    const custom=this.shadowRoot.getElementById('hold-custom');
+    if(custom)custom.oninput=()=>{this.holdCustom=Number(custom.value);};
     form('timer-form',v=>this.action('timer',{operation:'start',name:v.name||'Timer',seconds:Math.round(Number(v.minutes)*60),...(v.listener?{listener:v.listener}:{})}));
     form('music-form',v=>this.action('music',{action:'play',...v}));
     const speaker=this.shadowRoot.getElementById('speaker');if(speaker)speaker.onchange=()=>{const val=speaker.value;speaker.blur();this.action('music',{action:'select',speaker:val});};
@@ -353,7 +384,16 @@ class EchoExperienceCard extends HTMLElement {
     // Keep keyboard focus on the same control after a re-render.
     if(focused){const again=this.shadowRoot.querySelector(`[data-do="${CSS.escape(focused)}"]`);if(again&&!again.disabled)again.focus();}
   }
-  click(value){if(this.config.ambient)return;const [type,action,id]=value.split(':');if(type==='menu'){this.menuOpen=!this.menuOpen;this.render();return;}if(type==='playback'){this.menuOpen=false;this.musicControls=!this.musicControls;this.render();return;}if(type==='view')return this.go(action);
+  click(value){if(this.config.ambient)return;const [type,action,id]=value.split(':');if(type==='hold-time'){this.holdMinutes=Number(action);this.touched=Date.now();this.render();return;}
+    if(type==='hold'&&id){
+      let minutes=this.holdMinutes??30;
+      if(minutes===-1)minutes=this.holdCustom??45;
+      if(action==='extend')minutes=30;
+      if(action==='auto')minutes=0;
+      if((this.holdMinutes===-1&&['on','off'].includes(action)&&!minutes)||!Number.isInteger(minutes)||minutes<0||minutes>525600){this.error='Enter a positive number of minutes';this.render();return;}
+      return this.action('lighting_hold',{room:id,operation:action,minutes:minutes||null});
+    }
+    if(type==='menu'){this.menuOpen=!this.menuOpen;this.render();return;}if(type==='playback'){this.menuOpen=false;this.musicControls=!this.musicControls;this.render();return;}if(type==='view')return this.go(action);
     if(type==='music'){this.touched=Date.now();if(action==='shuffle')return this.action('music',{action:'shuffle',shuffle:!this._hass.states[this.activePlayer]?.attributes?.shuffle});return this.action('music',{action});}
     if(type==='timer')return this.action('timer',{operation:action,timer_id:id});
     if(type==='light')return this.toggleLight(action);
@@ -531,6 +571,11 @@ input,select{border:1px solid #ffffff2a;background:#1B3542;border-radius:12px;pa
 .timer-form{flex:none;margin-top:0}.timer-form select{max-width:28%;min-width:0;color:var(--ink)}
 .timer-empty{min-height:0}
 /* controls */
+.hold-panel{grid-column:1/-1;display:grid;gap:8px;padding:12px;border-radius:18px;background:linear-gradient(115deg,#ffffff18,#ffffff08);align-self:start}
+.hold-line{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
+.hold-line :is(button,select,input){min-height:44px;font-size:16px;padding:8px 12px;border-radius:12px}
+.hold-line input{width:90px}.hold-line b{margin-right:auto}.hold-line button.selected{background:#a5e6da;color:#102e32}.hold-line .hold-on{background:#ffe0a6;color:#362810}
+.controls:has(.hold-panel){grid-template-rows:auto auto auto}
 .controls{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);grid-template-rows:minmax(0,1fr) auto;gap:16px 26px;overflow:auto}
 .controls .hint{grid-column:1/-1;margin-top:0}
 .ctl-group{min-height:0;display:flex;flex-direction:column;gap:12px}.ctl-group h2{font-size:20px;font-weight:600}

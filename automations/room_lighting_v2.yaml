@@ -1,0 +1,409 @@
+blueprint:
+  name: Room Lighting Controller v2
+  domain: automation
+  description: >-
+    One controller per room. Use dedicated helpers and a restorable timer.
+    The schedule selects a mode. Explicit off blocks motion until released.
+    Each request sends at most one scene. No resends or startup retries.
+  input:
+    room:
+      name: Room
+      input:
+        occupancy:
+          name: Occupancy
+          selector: {entity: {filter: {domain: binary_sensor}}}
+        group:
+          name: Room light group
+          selector: {entity: {filter: {domain: light}}}
+        mode_helper:
+          name: Selected lighting mode
+          description: Include every scene name and off in the options.
+          selector: {entity: {filter: {domain: input_select}}}
+        scheduled_helper:
+          name: Scheduled mode memory
+          selector: {entity: {filter: {domain: input_text}}}
+        override_helper:
+          name: Manual off override
+          selector: {entity: {filter: {domain: input_boolean}}}
+        vacancy_timer:
+          name: Vacancy timer
+          description: Enable restore on the timer. It must be private to this room.
+          selector: {entity: {filter: {domain: timer}}}
+        vacancy_delay:
+          name: Vacancy delay
+          default: 30
+          selector: {number: {min: 1, max: 3600, unit_of_measurement: s, mode: box}}
+        off_scene:
+          name: Off scene
+          selector: {entity: {filter: {domain: scene}}}
+        scenes:
+          name: Scenes by mode
+          selector:
+            object:
+              multiple: true
+              label_field: mode
+              fields:
+                mode:
+                  label: Mode
+                  required: true
+                  selector: {text: {}}
+                occupied:
+                  label: Occupied scene (blank for off)
+                  selector: {entity: {filter: {domain: scene}}}
+                vacant:
+                  label: Vacant scene (blank for off)
+                  selector: {entity: {filter: {domain: scene}}}
+        transition:
+          name: Normal transition
+          default: 0.5
+          selector: {number: {min: 0, max: 30, step: 0.1, unit_of_measurement: s}}
+        fade:
+          name: Automatic transition
+          default: 0.5
+          selector: {number: {min: 0, max: 1800, step: 0.1, unit_of_measurement: s, mode: box}}
+    schedule_settings:
+      name: Schedule
+      input:
+        day_mode:
+          name: Sunrise mode
+          default: normal
+          selector: {text: {}}
+        night_mode:
+          name: Sunset mode
+          default: normal
+          selector: {text: {}}
+        sunrise_offset:
+          name: Sunrise offset
+          description: Signed HH:MM:SS within the same local day.
+          default: "00:00:00"
+          selector: {text: {}}
+        sunset_offset:
+          name: Sunset offset
+          description: Signed HH:MM:SS within the same local day.
+          default: "00:00:00"
+          selector: {text: {}}
+        windows:
+          name: Time windows in priority order
+          description: >-
+            Enter HH:MM, sunrise or sunset for each boundary. End is exclusive.
+            Overnight windows use the weekday on which they start. Leave weekdays empty for every day.
+            Use overnight for a mixed boundary such as sunset to 06:00.
+          default: []
+          selector:
+            object:
+              multiple: true
+              label_field: mode
+              fields:
+                mode:
+                  label: Mode
+                  required: true
+                  selector: {text: {}}
+                start:
+                  label: Start
+                  required: true
+                  selector: {text: {}}
+                end:
+                  label: End
+                  required: true
+                  selector: {text: {}}
+                overnight:
+                  label: End on the following day
+                  selector: {boolean: {}}
+                weekdays:
+                  label: Weekdays
+                  selector:
+                    select:
+                      multiple: true
+                      options: [mon, tue, wed, thu, fri, sat, sun]
+                transition:
+                  label: Transition
+                  selector: {number: {min: 0, max: 1800, step: 0.1, unit_of_measurement: s, mode: box}}
+        schedule_entity:
+          name: Optional weekly Schedule helper
+          description: An active block's mode attribute takes priority over time windows.
+          default: []
+          selector: {entity: {filter: {domain: schedule}}}
+        manual_policy:
+          name: Keep a manually selected scene until
+          description: >-
+            Choose the next schedule change, vacancy timeout or explicit cancellation
+            with room_mode auto. Manual off always waits for a positive request.
+          default: schedule
+          selector: {select: {options: [schedule, vacancy, cancelled]}}
+    holiday:
+      name: Holiday replay
+      collapsed: true
+      input:
+        holiday_switch:
+          name: Holiday switch
+          default: []
+          selector: {entity: {filter: {domain: input_boolean}}}
+        replay_sensor:
+          name: Historical light state
+          default: []
+          selector: {entity: {filter: {domain: sensor}}}
+        holiday_start:
+          name: Start
+          default: "00:00:00"
+          selector: {time: {}}
+        holiday_end:
+          name: End (same as start for all day)
+          default: "00:00:00"
+          selector: {time: {}}
+
+mode: queued
+max: 12
+triggers:
+  - trigger: state
+    entity_id: !input occupancy
+    to: "on"
+    id: occupied
+  - trigger: state
+    entity_id: !input occupancy
+    to: "off"
+    id: vacant
+  - trigger: event
+    event_type: timer.finished
+    event_data:
+      entity_id: !input vacancy_timer
+    id: expired
+  - trigger: state
+    entity_id: !input mode_helper
+    not_from: [unknown, unavailable]
+    not_to: [unknown, unavailable]
+    id: selection
+  - trigger: sun
+    event: sunrise
+    offset: !input sunrise_offset
+    id: sunrise
+  - trigger: sun
+    event: sunset
+    offset: !input sunset_offset
+    id: sunset
+  - trigger: time_pattern
+    minutes: "/1"
+    id: clock
+  - trigger: state
+    entity_id: !input schedule_entity
+    id: schedule
+  - trigger: state
+    entity_id: !input holiday_switch
+    to: ["on", "off"]
+    id: holiday
+  - trigger: state
+    entity_id: !input replay_sensor
+    to: ["on", "off", "1", "0"]
+    id: replay
+  - trigger: time
+    at: !input holiday_start
+    id: replay_boundary
+  - trigger: time
+    at: !input holiday_end
+    id: replay_boundary
+  - trigger: homeassistant
+    event: start
+    id: startup
+  - trigger: event
+    event_type: automation_reloaded
+    id: reload
+
+variables:
+  sensor: !input occupancy
+  light_group: !input group
+  selected: !input mode_helper
+  scheduled: !input scheduled_helper
+  blocked: !input override_helper
+  hold_sensor: "{{ 'sensor.echo_hold_' ~ blocked.split('.')[1].removesuffix('_lights_override') }}"
+  countdown: !input vacancy_timer
+  seconds: !input vacancy_delay
+  off_scene: !input off_scene
+  scenes: !input scenes
+  day_mode: !input day_mode
+  night_mode: !input night_mode
+  windows: !input windows
+  weekly: !input schedule_entity
+  policy: !input manual_policy
+  snap: !input transition
+  fade: !input fade
+  holiday: !input holiday_switch
+  replay: !input replay_sensor
+  first: !input holiday_start
+  last: !input holiday_end
+  tid: "{{ trigger.id | default('manual') }}"
+  voice: "{{ echo_lights is defined and echo_lights.entity_id == light_group and echo_lights.action in ['on', 'off'] }}"
+  button: "{{ room_mode is defined }}"
+  explicit: "{{ voice or button or tid == 'selection' }}"
+  own_write: >-
+    {{ tid == 'selection' and this is defined and this.context is defined
+       and trigger.to_state.context.id == this.context.id }}
+
+conditions:
+  - condition: template
+    value_template: >-
+      {{ not own_write and (tid != 'clock' or windows | length > 0)
+         and (tid not in ['replay', 'replay_boundary'] or (holiday is string and is_state(holiday, 'on')))
+         and (echo_lights is not defined or voice) }}
+
+actions:
+  - condition: template
+    value_template: "{{ states(hold_sensor) not in ['on','off'] }}"
+  - variables:
+      after_rise: false
+      after_set: false
+  # Native sun conditions evaluate today's events, including after a restart or DST change.
+  - if:
+      - condition: sun
+        after: sunrise
+        after_offset: !input sunrise_offset
+    then:
+      - variables:
+          after_rise: true
+  - if:
+      - condition: sun
+        after: sunset
+        after_offset: !input sunset_offset
+    then:
+      - variables:
+          after_set: true
+  - variables:
+      away: "{{ holiday is string and replay is string and is_state(holiday, 'on') }}"
+      current: "{{ states(selected) }}"
+      memory: "{{ states(scheduled) }}"
+      prior: "{{ memory.removeprefix('manual/') }}"
+      options: "{{ state_attr(selected, 'options') or [] }}"
+      names: "{{ scenes | map(attribute='mode') | list }}"
+      occupied: "{{ is_state(sensor, 'on') }}"
+      waiting: "{{ is_state(countdown, 'active') }}"
+      clock: "{{ now().strftime('%H:%M') }}"
+      daylight: "{{ after_rise and not after_set }}"
+      active_block: >-
+        {{ state_attr(weekly, 'mode') if weekly is string and is_state(weekly, 'on') else '' }}
+      plan: >-
+        {% set result = namespace(mode=day_mode if daylight else night_mode, transition=fade) %}
+        {% set days = ['mon','tue','wed','thu','fri','sat','sun'] %}
+        {% for w in windows %}
+          {% set a = w.start | string %}
+          {% set b = w.end | string %}
+          {% set solar = {'sunrise': after_rise, 'sunset': after_set} %}
+          {% set valid = '^(?:[01][0-9]|2[0-3]):[0-5][0-9]$' %}
+          {% if (a in solar or a | regex_match(valid)) and (b in solar or b | regex_match(valid)) and a != b %}
+            {% set started = solar.get(a, clock >= a) %}
+            {% set ended = solar.get(b, clock >= b) %}
+            {% set wraps = w.get('overnight', false) or (a == 'sunset' and b == 'sunrise') or
+                           (a not in solar and b not in solar and a > b) %}
+            {% set day = days[(now().weekday() - (1 if wraps and not started else 0)) % 7] %}
+            {% if ((started or not ended) if wraps else (started and not ended))
+                  and (not w.get('weekdays') or day in w.weekdays)
+                  and w.mode in names and w.mode in options %}
+              {% set result.mode = w.mode %}
+              {% set result.transition = w.get('transition', fade) %}
+              {% break %}
+            {% endif %}
+          {% endif %}
+        {% endfor %}
+        {% set use_weekly = active_block in names and active_block in options %}
+        {{ {'mode': active_block if use_weekly else result.mode,
+            'transition': fade if use_weekly else result.transition} }}
+      changed: "{{ prior != plan.mode }}"
+      request: >-
+        {% if voice %}{{ echo_lights.action }}
+        {% elif button %}{{ room_mode }}
+        {% elif tid == 'selection' %}{{ trigger.to_state.state }}
+        {% else %}auto{% endif %}
+      force_off: "{{ request == 'off' }}"
+      force_on: "{{ explicit and not force_off }}"
+      held: "{{ not (echo_resume | default(false)) and (force_off or (not force_on and (is_state(blocked, 'on') or current == 'off'))) }}"
+      # Remember a deliberate mode even when it matches the schedule at selection time.
+      manual: >-
+        {{ policy != 'schedule' and not held and not (button and request == 'auto')
+           and not (policy == 'vacancy' and tid == 'expired')
+           and ((explicit and request in names) or memory.startswith('manual/')) }}
+      next_memory: "{{ ('manual/' if manual else '') ~ plan.mode }}"
+      release: "{{ not manual and (changed or memory.startswith('manual/')) }}"
+      mode: >-
+        {% if echo_resume | default(false) %}{{ plan.mode }}
+        {% elif held %}off
+        {% elif explicit and request in names %}{{ request }}
+        {% elif current not in names or release or (button and request == 'auto') %}{{ plan.mode }}
+        {% else %}{{ current }}{% endif %}
+      in_hours: >-
+        {% set t = now().strftime('%H:%M:%S') %}
+        {{ first <= t < last if first < last else (t >= first or t < last) }}
+      replay_on: "{{ away and in_hours and states(replay) in ['1', 'on'] }}"
+  - condition: template
+    value_template: >-
+      {{ plan.mode in names and plan.mode in options and mode in options
+         and states(blocked) in ['on', 'off'] and states(countdown) in ['idle','active']
+         and current in options and states[scheduled] is not none and prior != 'unavailable'
+         and (not explicit or request in names or request in ['on','off','auto'])
+         and (not away or tid not in ['occupied','vacant'])
+         and (not waiting or occupied or explicit or tid == 'holiday' or away)
+         and (tid != 'clock' or changed) }}
+  - if: "{{ memory != next_memory }}"
+    then:
+      - action: input_text.set_value
+        target:
+          entity_id: "{{ scheduled }}"
+        data:
+          value: "{{ next_memory }}"
+  - if: "{{ explicit and is_state(blocked, 'on') != force_off }}"
+    then:
+      - action: "{{ 'input_boolean.turn_on' if force_off else 'input_boolean.turn_off' }}"
+        target:
+          entity_id: "{{ blocked }}"
+  - if: "{{ mode != current }}"
+    then:
+      - action: input_select.select_option
+        target:
+          entity_id: "{{ selected }}"
+        data:
+          option: "{{ mode }}"
+  - choose:
+      - conditions: "{{ waiting and (occupied or force_off or (away and not explicit and tid == 'holiday')) }}"
+        sequence:
+          - action: timer.cancel
+            target:
+              entity_id: "{{ countdown }}"
+      - conditions: >-
+          {{ is_state(sensor, 'off') and not held and
+             (force_on or (tid == 'vacant' and not away)) }}
+        sequence:
+          - action: timer.start
+            target:
+              entity_id: "{{ countdown }}"
+            data:
+              duration: "{{ seconds | int }}"
+  # A schedule boundary never consumes a pending vacancy timeout.
+  - condition: template
+    value_template: >-
+      {{ explicit or (tid != 'vacant'
+         and (tid != 'expired' or (not occupied and not waiting))
+         and (away or held or states(sensor) in ['on','off'])
+         and (tid not in ['schedule','clock','sunrise','sunset'] or mode != current)) }}
+  - variables:
+      present: "{{ force_on or (replay_on if away else occupied) }}"
+      row: "{{ scenes | selectattr('mode','eq',mode) | first | default({}) }}"
+      row_has_vacant: "{{ row.get('vacant') is not none }}"
+      target_scene: >-
+        {{ off_scene if held else (row.get('occupied' if present else 'vacant') or off_scene) }}
+      automatic: "{{ tid in ['clock', 'schedule', 'sunrise', 'sunset'] }}"
+      on_now: "{{ is_state(light_group, 'on') }}"
+  - condition: template
+    value_template: >-
+      {{ states(hold_sensor) not in ['on','off'] and ((echo_resume | default(false)) or explicit or (on_now if target_scene == off_scene else
+         (not on_now or mode != current or tid in ['holiday','expired'] or
+          (tid == 'occupied' and not waiting and row_has_vacant)))) }}
+  - choose:
+      - conditions: "{{ voice and force_on and echo_lights.brightness_pct is defined }}"
+        sequence:
+          - action: light.turn_on
+            target:
+              entity_id: "{{ light_group }}"
+            data:
+              brightness_pct: "{{ echo_lights.brightness_pct }}"
+    default:
+      - action: scene.turn_on
+        target:
+          entity_id: "{{ target_scene }}"
+        data:
+          transition: "{{ plan.transition if automatic and target_scene != off_scene else snap }}"

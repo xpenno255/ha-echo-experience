@@ -15,15 +15,16 @@ version's section of `CHANGELOG.md`.
    user-visible changes and any migration requirements.
 4. Run the Python and frontend checks. Commit the intended files and push to main
    or merge a reviewed pull request.
-5. Confirm both the Checks and release jobs succeed, then verify the GitHub tag
-   and release. Record deployment separately: HACS/manual install, idle Core restart,
-   Repairs review and the physical Echo checks in the README.
+5. Confirm both the Checks and release jobs succeed and verify the tag points
+   to the tested commit. For every deployment refresh Home Assistant Marketplace
+   and install that exact GitHub release through Marketplace. Verify the installed
+   version. Use the same process for the matching Echo Home conversation fork.
 
-The release contains GitHub's source archives, which is what HACS installs
-(`hacs.json` has no `zip_release`). Installing a release into Home Assistant is a
-separate step: HACS update (or manual copy) followed by a Core restart while idle, then
-the Repairs checks described in the README. Local credentials, audit captures and
-backups remain excluded from Git.
+Back up the deployment before installing. Apply any required local profiles,
+blueprints and automation migrations separately. Never copy integration files
+directly into the live installation. Check configuration, restart Core while idle,
+refresh the display and verify Repairs, versions and room behaviour. Keep local
+credentials, audit captures and backups out of Git.
 
 Documentation or tooling changes may keep the same integration version. The
 workflow leaves an existing release unchanged; it never retags a published

@@ -139,7 +139,7 @@ After the initial install, Home Assistant registry changes refresh discovered pr
 
 ## Assist names and albums (0.17.0)
 
-`assist_areas` opts in the **listening** area. The supplied profiles enable the Study, Living Room, Studio, Bedroom and Kitchen. Keep the area IDs in the Echo Home prompt in sync with this list. On 0.17.0, reload Echo Experience after editing profiles and update the prompt separately. Changes to exposed entity or area names and aliases are read on the next request. Only TVs and lights accept power commands through this resolver. A configured room group keeps its motion override even by alias. Individual lights and the Kitchen group have no override.
+`assist_areas` opts in the **listening** area. The supplied profiles enable the Study, Living Room, Studio, Bedroom and Kitchen. Keep the area IDs in the Echo Home prompt in sync with this list. On 0.17.0, reload Echo Experience after editing profiles and update the prompt separately. Changes to exposed entity or area names and aliases are read on the next request. Only TVs and lights accept power commands through this resolver. A configured room group keeps its motion override even by alias. Individual lights have no override.
 
 An administrator can preview a power command over Home Assistant's authenticated WebSocket. Use the profile slug for the listening room. With `lookup: true`, supply a bare name to check any exposed registry entity with a state. This inspects the route only. It never changes a helper, calls a service or checks whether a physical device responds.
 
@@ -172,7 +172,7 @@ Add `lighting_overrides` alongside `devices` in `echo_experience.json`. Each key
 }
 ```
 
-The full `profiles.json` delegates the Study, Studio, Living Room and Bedroom to their lighting automations. The Living Room allows two seconds for its delayed scene. The Kitchen retains direct light control and its existing sunrise and sunset schedule.
+The full `profiles.json` delegates the Study, Studio, Living Room, Bedroom and Kitchen to their lighting automations. The Living Room allows two seconds for its delayed scene. Install the [Kitchen v2 controller and helpers](automations/README.md#room-lighting-controller-v2) before enabling the Kitchen profile. It handles the sunrise and sunset schedule, wall dimmer, holiday replay and five-second vacancy timer without scene resends.
 
 - The helper defaults to `input_boolean.<area_id>_lights_override`. Set `helper` for a different ID. Each room needs its own helper. An assigned helper must belong to the target area. Omit `light` to use the usual single exposed room group or light.
 - Voice off (including 0%) sets the boolean on, even if the light is already off. On or positive brightness clears it. Motion, vacancy, status questions and dashboard actions do not write this helper through Echo Experience.
