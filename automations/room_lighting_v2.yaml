@@ -383,16 +383,17 @@ actions:
   - variables:
       present: "{{ force_on or (replay_on if away else occupied) }}"
       row: "{{ scenes | selectattr('mode','eq',mode) | first | default({}) }}"
-      row_has_vacant: "{{ row.get('vacant') is not none }}"
       target_scene: >-
         {{ off_scene if held else (row.get('occupied' if present else 'vacant') or off_scene) }}
       automatic: "{{ tid in ['clock', 'schedule', 'sunrise', 'sunset'] }}"
       on_now: "{{ is_state(light_group, 'on') }}"
+  # One lit bulb makes the group report on. Reapply the scene on fresh entry,
+  # preserving manual brightness on quick returns during the vacancy countdown.
   - condition: template
     value_template: >-
       {{ states(hold_sensor) not in ['on','off'] and ((echo_resume | default(false)) or explicit or (on_now if target_scene == off_scene else
          (not on_now or mode != current or tid in ['holiday','expired'] or
-          (tid == 'occupied' and not waiting and row_has_vacant)))) }}
+          (tid == 'occupied' and not waiting)))) }}
   - choose:
       - conditions: "{{ voice and force_on and echo_lights.brightness_pct is defined }}"
         sequence:

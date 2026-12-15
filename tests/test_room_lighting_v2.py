@@ -102,6 +102,28 @@ class KitchenController(IsolatedAsyncioTestCase):
             await controller.async_trigger({'trigger': {'id': trigger}})
             await self.hass.async_block_till_done()
 
+    async def test_entry_with_one_stray_spotlight_reapplies_scene(self):
+        await self.start()
+        await self.set_state(GROUP, 'on')
+        await self.set_state(OCCUPANCY, 'on')
+        expected = BRIGHT if self.state(PLAN) == 'normal' else EVENING
+        self.assertEqual(self.calls, [(expected, 0.5)])
+
+    async def test_partial_group_does_not_defeat_holds(self):
+        await self.start()
+        for hold in ('off', 'on'):
+            await self.set_state('sensor.echo_hold_kitchen', hold)
+            await self.set_state(GROUP, 'on')
+            await self.set_state(OCCUPANCY, 'on')
+            await self.set_state(OCCUPANCY, 'off')
+        self.assertEqual(self.calls, [])
+        await self.set_state('sensor.echo_hold_kitchen', 'auto')
+        await self.voice('off')
+        self.calls.clear()
+        await self.set_state(GROUP, 'on')
+        await self.set_state(OCCUPANCY, 'on')
+        self.assertEqual(self.calls, [(OFF, 0.5)])
+
     async def test_vacant_voice_timer_and_motion_return(self):
         await self.start()
         expected = BRIGHT if self.state(PLAN) == 'normal' else EVENING

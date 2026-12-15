@@ -1,5 +1,10 @@
 # Changes
 
+## 0.19.2 - Restore the full scene on room entry
+
+- Room Lighting v2 reapplies the occupied scene on fresh entry even when a single bulb makes the group report on. Holds and manual off still take precedence. Quick returns during the vacancy countdown preserve the current brightness.
+- Update the Room Lighting v2 blueprint alongside the Marketplace release and restart Core.
+
 ## 0.19.1 - Verify kitchen vacancy after a hold
 
 - Recheck the kitchen light group after a hold ends in an empty room. If the group reports on again, ask the controller to reapply its scene once. Skip the retry when the room has changed.
