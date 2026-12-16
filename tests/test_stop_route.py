@@ -62,9 +62,9 @@ class RouteTest(unittest.IsolatedAsyncioTestCase):
         return NS(text=text,device_id=device_id,satellite_id=satellite_id,context=NS(user_id=None))
 
     # ---- ownership
-    async def test_registers_once_with_the_legacy_phrase_list_when_no_automation(self):
+    async def test_registers_once_with_optional_wake_word_when_no_automation(self):
         self.assertTrue(await self.route.async_start())
-        self.assertEqual(self.registered[0][0],COMMANDS)
+        self.assertEqual(self.registered,[(stop_route.STOP_SENTENCES,self.route.handle)])
         self.assertEqual(COMMANDS,['stop','stop music','stop sonos','stop the music','stop the sonos','stop playing music','turn off the music','stop sonos in here'])
         self.assertNotIn('legacy_stop_automation',self.issues)
         self.route.stop();self.unregistered.assert_called_once()
@@ -388,11 +388,13 @@ class MatcherTest(unittest.TestCase):
         except ImportError:
             if os.environ.get('CI'):raise
             self.skipTest('hassil not installed in this local environment')
-        intents=Intents.from_dict({'language':'en','intents':{'route':{'data':[{'sentences':COMMANDS}]}}})
-        for text in ['stop','stop music','stop the music','turn off the music','stop sonos in here']:
-            self.assertTrue(list(recognize_all(text,intents)),text)
-        for text in ['stop the timer','stop the pasta timer','stop the alarm','pause the music','stop']:
-            hits=[r.intent_sentence.text for r in recognize_all(text,intents)]
-            self.assertEqual(bool(hits),text=='stop',(text,hits))
+        intents=Intents.from_dict({'language':'en','intents':{'route':{'data':[{'sentences':stop_route.STOP_SENTENCES}]}}})
+        for phrase in COMMANDS:
+            for text in (phrase, 'Alexa, '+phrase+'.', 'alexa '+phrase):
+                self.assertEqual(len(list(recognize_all(text,intents))),1,text)
+        for phrase in ['stop the timer','stop the pasta timer','stop the alarm','pause the music',
+                       'stop shuffling','stop music in the kitchen','stop the lights','stopwatch','']:
+            for text in (phrase, 'Alexa, '+phrase+'.'):
+                self.assertFalse(list(recognize_all(text,intents)),text)
 
 if __name__=='__main__':unittest.main()

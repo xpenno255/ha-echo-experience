@@ -24,6 +24,8 @@ DOMAIN='echo_experience'
 LEGACY_AUTOMATION_ID='1757961047860'
 MUSIC_COMMANDS=['stop music','stop sonos','stop the music','stop the sonos','stop playing music','turn off the music','stop sonos in here']
 COMMANDS=['stop',*MUSIC_COMMANDS]
+# Dot transcripts can include the wake word. Keep the relay's literal phrases separate from HassIL syntax.
+STOP_SENTENCES=[f'[alexa] {command}' for command in COMMANDS]
 MUSIC_WORDS=re.compile(r'\b(music|sonos)\b',re.I)
 # Spoken stop phrases as a relay input hears them. Speech-to-text often puts a stray word in front ("So, stop.").
 STOP_LEAD={'alexa','so','i','a','ok','okay','hey','please','and','oh','no','just','uh','um','er'}
@@ -99,7 +101,7 @@ class StopRoute:
             ir.async_create_issue(self.hass,DOMAIN,'legacy_stop_automation',is_fixable=False,severity=ir.IssueSeverity.WARNING,translation_key='legacy_stop_automation',translation_placeholders={'entity_id':entity.entity_id})
             return False
         ir.async_delete_issue(self.hass,DOMAIN,'legacy_stop_automation')
-        self.unregister=self.register(COMMANDS,self.handle)
+        self.unregister=self.register(STOP_SENTENCES,self.handle)
         _LOGGER.info('Echo Experience owns the voice stop phrases')
         return True
 

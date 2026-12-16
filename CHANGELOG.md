@@ -1,5 +1,10 @@
 # Changes
 
+## 0.19.3 - Recognise stop with the Alexa wake word
+
+- Handle “Alexa, stop” and “Alexa, stop the music” when the Dot includes the wake word in its transcript. A ringing alarm still takes priority for a plain stop. Explicit music commands still target the selected room speaker.
+- Restart Home Assistant Core after installation. Existing room profiles and prompts need no changes.
+
 ## 0.19.2 - Restore the full scene on room entry
 
 - Room Lighting v2 reapplies the occupied scene on fresh entry even when a single bulb makes the group report on. Holds and manual off still take precedence. Quick returns during the vacancy countdown preserve the current brightness.

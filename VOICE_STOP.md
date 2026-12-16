@@ -6,9 +6,13 @@ Home Assistant sentence triggers run before the conversation agent, even when th
 
 `stop`, `stop music`, `stop sonos`, `stop the music`, `stop the sonos`, `stop playing music`, `turn off the music`, `stop sonos in here`. Nothing else: “stop the timer”, “stop the pasta timer” and the like go to the conversation agent, whose `echo_timer` tool dismisses ringing alarms and cancels running timers with the Echo's context. A sentence route cannot tell those two apart, so it does not try.
 
+Since 0.19.3 every phrase accepts an optional leading “Alexa” in the transcript.
+The Study Dot can return “Alexa, stop.” including punctuation. The sentence
+trigger matches that text before Echo Home sees it. “Alexa” alone has no action.
+
 ## Stop from a relay input (0.11.0)
 
-The sentence route above only runs for the default conversation agent, so Echo Relay answers stop itself through the same `StopRoute`. It takes more than the fixed phrase list, because speech-to-text rarely returns a bare "stop". `stop_kind` sorts a phrase of at most six words that starts with "stop" (one or two stray leading words such as "so", "alexa" or "no" are dropped):
+Echo Relay can also answer stop itself through the same `StopRoute` when the fixed sentences miss. It accepts more variations because speech-to-text rarely returns a bare "stop". `stop_kind` sorts a phrase of at most six words that starts with "stop" (one or two stray leading words such as "so", "alexa" or "no" are dropped):
 
 - **plain**: nothing but stop and filler ("Stop, stop!", "stop it please", "stop talking").
 - **music**: names the music (music, sonos, song, radio, playing).

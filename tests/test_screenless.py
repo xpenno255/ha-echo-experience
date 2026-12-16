@@ -68,6 +68,27 @@ class RoomTest(IsolatedAsyncioTestCase):
         await route.answer(NS(text='Stop the music', device_id=self.device, context=None))
         self.assertEqual(self.call.await_args.args, ('media_player', 'media_stop', {'entity_id': ['media_player.study_sonos_2']}))
 
+    async def test_study_dot_transcript_reaches_registered_stop_once(self):
+        from hassil import Intents, recognize_all
+
+        route = ee.StopRoute(self.hass, self.runtime)
+        self.hass.states.get.return_value = NS(state='playing', attributes={})
+        self.runtime.dismiss_for_device = AsyncMock(return_value={'status': 'not_ringing'})
+        with patch.object(route, 'register') as register, patch.object(dashboard.ir, 'async_delete_issue'):
+            self.assertTrue(await route.async_start())
+        sentences, handler = register.call_args.args
+        intents = Intents.from_dict({'language': 'en', 'intents': {'stop': {'data': [{'sentences': sentences}]}}})
+        request = NS(text='Alexa, stop.', device_id=self.device, satellite_id=self.study['satellite'], context=None)
+        match, = recognize_all(request.text, intents)
+        self.assertEqual(await handler(request, match), 'Stopped.')
+        self.call.assert_awaited_once_with('media_player', 'media_stop', {'entity_id': ['media_player.study_sonos_2']},
+                                           blocking=True, context=None)
+        self.call.reset_mock()
+        self.runtime.dismiss_for_device.return_value = {'status': 'dismissed'}
+        with patch.object(route, 'keep_playing'):
+            self.assertEqual(await handler(request, match), 'Timer stopped.')
+        self.call.assert_not_awaited()
+
     async def test_external_group_coordinator_is_not_a_study_target(self):
         self.hass.states.get.side_effect = lambda e: NS(
             state='idle' if e == self.study['music_player'] else 'playing',
