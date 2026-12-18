@@ -24,6 +24,10 @@ Set `enabled` to false to stop local handling and pending timing observations. T
 | "Pause the timer" or "Resume my timer" | Checks the current state before changing it. |
 | "Add 30 seconds to the timer" or "Extend the timer by a minute" | Extends a running timer within the 24-hour limit. |
 | "Cancel the timer" | Cancels the single running or paused timer by ID. |
+| "Give me another five minutes" or "Add ten minutes to the timer" after dismissal | Starts a fresh timer for the requested extra time. |
+| "Restart the timer" or "Set it again" | Reuses the recently finished duration once. |
+| "What's the weather tomorrow?" or "Will it rain today?" | Uses the local daily forecast or precipitation probability. |
+| "What's the living room temperature?" | Reads one matching Assist-exposed thermostat. |
 | "What's the temperature in here?" | Reads the kitchen temperature. |
 | "How cold is it outside?" or "What does it feel like outside?" | Reads the outdoor or apparent temperature in Celsius. |
 | "How much power are we using?" or "How much solar are we generating?" | Reports current watts. Solar requires all four inputs. |
@@ -33,7 +37,11 @@ Set `enabled` to false to stop local handling and pending timing observations. T
 | "Turn on the kitchen lights" | Uses the existing room controller and permission checks. |
 | "Why is the sky blue?" | Continues to the usual language model. |
 
+For two minutes from a single finish event, the pilot remembers the owning voice device and duration in memory. Dismiss the alarm first. A new timer, cancellation or disabling the pilot clears that context. A follow-up requires the same device with no other timer running or ringing. Model calls still need a spoken duration for a new timer.
+
 Timer starts require an empty timer list. Status and edits require one timer owned by the requesting voice device. Named requests, multiple timers, ringing alarms, invalid durations and unsupported commands stay with the existing handlers or Echo Home. The pilot never retries a dispatched action through the model. It reports uncertainty if it cannot confirm a write.
+
+The kitchen can answer questions about the living room, bedroom, bedroom 2, study, hall, studio and utility if exactly one readable Assist-exposed thermostat matches the room name. The household option never bypasses exposure for those thermostats. Forecasts use the Show profile's existing weather provider and require a matching daily record for today or tomorrow in Home Assistant local time.
 
 ## Household access
 
@@ -53,7 +61,7 @@ The admin WebSocket command `{"type":"echo_experience/kitchen_nlu","limit":50}` 
 
 - `seq` counts turns since load. `timestamp` is the approximate start in Unix seconds. `route`, `intent` and `reason` distinguish direct answers and actions, fallback decisions and unconfirmed writes.
 - `ms` measures local handling from pilot entry. For actions it includes `dispatch_ms`, the time spent executing and checking the write.
-- On fallback, `reply_ms` measures from the same start until an assistant answer appears in the conversation log. It includes the local decision. `first_tool_ms` and `last_tool_result_ms` are offsets from that start. With multiple calls, the interval may include additional model work. `tool_calls` counts requested tools.
+- On fallback, `reply_ms` measures from the same start until an assistant answer appears in the conversation log. It includes the local decision. `first_tool_ms` and `last_tool_result_ms` are offsets from that start. With multiple calls, the interval may include additional model work. `tool_calls` counts requested tools. `failed_tool_calls` counts reported errors and unsuccessful results. `repeated_tool_calls` counts additional calls to the same tool within a turn. Repetition can be intentional and does not establish a retry of identical arguments.
 - A fallback may be pending, observed, superseded by a new turn, stopped, expired after 30 seconds, or unobserved when the chat log is unavailable. A missing timing does not establish that the model failed.
 
 These timings exclude speech recognition, synthesis and audio playback. The in-memory rows contain no transcripts, names, sensor values or device or conversation IDs. A temporary conversation ID links pending replies and is discarded when observation ends.

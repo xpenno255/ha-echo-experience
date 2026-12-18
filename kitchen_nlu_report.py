@@ -30,6 +30,10 @@ def report(data, after=0):
     reasons = Counter(r["reason"] for r in rows if r["route"] == "fallback")
     if reasons:
         yield "Fallbacks  " + "  ".join(f"{k}={v}" for k, v in reasons.most_common())
+        yield "Fallback tools  " + "  ".join(
+            f"{key}={sum(r.get(key, 0) for r in rows)}"
+            for key in ("tool_calls", "failed_tool_calls", "repeated_tool_calls")
+        )
     yield "Seq    UTC                  Route    Intent                  Reason              Local ms  Reply ms/status"
     for row in rows:
         when = datetime.fromtimestamp(row["timestamp"], UTC).strftime(

@@ -1,6 +1,7 @@
 """Exercise the Echo Home hook with no lights, timers or models on the network."""
 
 import asyncio
+from datetime import timedelta
 from types import SimpleNamespace as NS
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, Mock, patch
@@ -327,6 +328,76 @@ class PilotTests(IsolatedAsyncioTestCase):
         self.assertNotIn("1210 watts", str(self.pilot.telemetry.recent(256)))
         self.r.execute.assert_not_awaited()
 
+    async def test_cross_room_requires_one_exposed_readable_thermostat(self):
+        self.pilot.household_readings = True
+        thermostat = NS(
+            entity_id="climate.living_room_2",
+            state="heat",
+            attributes={
+                "friendly_name": "Living Room",
+                "current_temperature": 20.5,
+                "temperature_unit": "\u00b0C",
+            },
+        )
+        self.states[thermostat.entity_id] = thermostat
+        self.hass.states.async_all = Mock(return_value=[thermostat])
+        question = "What's the living room temperature?"
+        self.assertIn("20.5", await self.say(question))
+        self.assertIn("20.5", await self.say("How warm is it in the living room?"))
+        self.assertIsNone(await self.say("What's the study temperature?"))
+        self.expose.return_value = False
+        self.assertIsNone(await self.say(question))
+        self.expose.return_value = True
+        self.hass.auth.async_get_user.return_value = NS(
+            permissions=NS(check_entity=lambda e, policy: e != thermostat.entity_id)
+        )
+        self.assertIsNone(await self.say(question, user="restricted"))
+        self.hass.states.async_all.return_value = [thermostat, thermostat]
+        self.assertIsNone(await self.say(question))
+        self.sensor(nlu.CHARGE, 75, "%")
+        self.assertIn(
+            "75 percent", await self.say("What's the current home battery charge?")
+        )
+
+    async def test_weather_dates_units_and_permissions(self):
+        self.p["weather"] = "weather.home"
+        self.states["weather.home"] = NS(state="cloudy")
+        today = nlu.dt.now()
+        rows = [
+            {
+                "datetime": (today + timedelta(days=d)).isoformat(),
+                "temperature": 10 + d,
+                "condition": "partlycloudy",
+                "precipitation_probability": 25 + d,
+            }
+            for d in (1, 0)
+        ]
+        self.r.forecast = AsyncMock(
+            return_value={"temperature_unit": "\u00b0C", "daily": rows}
+        )
+        self.assertIn("10 degrees", await self.say("What's the weather today?"))
+        self.assertIn("11 degrees", await self.say("What's the forecast for tomorrow?"))
+        self.assertIn(
+            "11 degrees", await self.say("What's the highest temperature tomorrow?")
+        )
+        self.assertIn("25 percent", await self.say("Is it going to rain today?"))
+        rows[1]["precipitation_probability"] = None
+        self.assertIsNone(await self.say("Will it rain today?"))
+        self.r.forecast.return_value["temperature_unit"] = "F"
+        self.assertIsNone(await self.say("What's the weather today?"))
+        self.r.forecast.return_value["temperature_unit"] = "\u00b0C"
+        rows.pop()
+        self.assertIsNone(await self.say("What's the weather today?"))
+        self.r.forecast.reset_mock()
+        self.hass.auth.async_get_user.return_value = NS(
+            permissions=NS(check_entity=lambda e, policy: e != "weather.home")
+        )
+        self.assertIsNone(
+            await self.say("What's the weather tomorrow?", user="restricted")
+        )
+        self.assertIsNone(await self.say("What's the weather in New York?"))
+        self.r.forecast.assert_not_awaited()
+
     async def fallback_log(self, key):
         log = chat_log.ChatLog(hass=self.hass, conversation_id=key)
         token = chat_log.current_chat_log.set(log)
@@ -381,6 +452,35 @@ class PilotTests(IsolatedAsyncioTestCase):
         self.assertEqual([r["reply"] for r in t.recent(2)], ["expired", "stopped"])
         self.assertIsNone(t.unsubscribe)
         self.assertFalse(t.pending)
+
+    async def test_tool_failures_and_repeats_are_counted_per_turn(self):
+        log = await self.fallback_log("private")
+        for index in range(2):
+            log.async_add_assistant_content_without_tools(
+                chat_log.AssistantContent(
+                    agent_id="private",
+                    tool_calls=[NS(external=True, tool_name="private_tool")],
+                )
+            )
+            log.async_add_assistant_content_without_tools(
+                chat_log.ToolResultContent(
+                    agent_id="private",
+                    tool_name="private_tool",
+                    tool_call_id=str(index),
+                    result=llm.ToolResult(
+                        data={"status": "failed"} if index else {}, error=not index
+                    ),
+                )
+            )
+        log.async_add_assistant_content_without_tools(
+            chat_log.AssistantContent(agent_id="private", content="private reply")
+        )
+        row = self.pilot.telemetry.recent(1)[0]
+        self.assertEqual(
+            (row["tool_calls"], row["failed_tool_calls"], row["repeated_tool_calls"]),
+            (2, 2, 1),
+        )
+        self.assertNotIn("private", str(row))
 
     def test_report_separates_reply_and_local_latency(self):
         recent = [
@@ -445,6 +545,51 @@ class PilotTimerListTests(ListBase):
         return await self.runtime.pilot.respond(
             NS(text=text, device_id="esp-kitchen", context=NS(user_id=None))
         )
+
+    async def test_extension_after_finished_and_dismissed_alarm(self):
+        for phrase in (
+            "Add ten minutes to timer",
+            "Give me another ten minutes",
+            "Add another ten minutes",
+        ):
+            self.kiosk(event_type="finished", total_seconds=1200)
+            self.assertIsNone(await self.say(phrase))
+            self.kiosk(event_type="dismissed")
+            self.assertIn("10 minutes", await self.say(phrase))
+            self.assertEqual(self.runtime.timers(self.kitchen)[0]["seconds_left"], 600)
+            self.assertEqual(self.runtime.pilot.last["intent"], "timer.followup")
+            await self.say("Cancel the timer")
+        self.assertIn("10 minutes", await self.say("Set a ten minute timer up"))
+
+    async def test_repeat_uses_verified_duration_once_and_preserves_model_guard(self):
+        self.kiosk(event_type="finished", total_seconds="1200")
+        self.kiosk(event_type="dismissed")
+        with patch(
+            "custom_components.echo_experience.user_said", return_value="Set it again"
+        ):
+            with self.assertRaises(ValueError):
+                await self.timer("start", seconds=1200, pilot_repeat=True)
+            self.assertIn("20 minutes", await self.say("Set it again"))
+            await self.say("Cancel the timer")
+            self.assertIsNone(await self.say("Restart the timer"))
+
+    async def test_repeat_rejects_wrong_owner_stale_ambiguous_and_disabled(self):
+        self.kiosk(device="esp-bedroom", event_type="finished")
+        self.kiosk(device="esp-bedroom", event_type="dismissed")
+        self.assertIsNone(await self.say("Restart the timer"))
+        self.kiosk(event_type="finished")
+        self.kiosk(event_type="finished", timer_id="t2")
+        self.kiosk(event_type="dismissed")
+        self.kiosk(event_type="dismissed", timer_id="t2")
+        self.assertIsNone(await self.say("Restart the timer"))
+        self.kiosk(event_type="finished")
+        self.kiosk(event_type="dismissed")
+        with patch.object(nlu, "REPEAT_WINDOW", -1):
+            self.assertIsNone(await self.say("Set it again"))
+        self.runtime.pilot.disable()
+        self.runtime.pilot.enabled = True
+        self.assertIsNone(await self.say("Set it again"))
+        self.assertFalse(self.runtime.timers(self.kitchen))
 
     async def test_timer_lifecycle(self):
         self.assertIn(

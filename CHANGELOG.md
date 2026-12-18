@@ -3,8 +3,10 @@
 ## 0.21.0 - Kitchen timer controls, household answers and voice timings
 
 - Pause, resume, extend and cancel a single kitchen timer by voice. Starts and extensions accept durations such as "one minute and thirty seconds". Unclear requests continue to Echo Home.
+- After dismissing a finished kitchen timer, say "give me another five minutes" or "restart the timer" within two minutes on the same device.
+- Ask about temperatures in other rooms using their Assist-exposed thermostats. Today's and tomorrow's local forecasts, highs and precipitation chances use the configured weather provider.
 - Ask for kitchen and outdoor temperatures, solar output, house load, grid flow and battery status. The optional `household_readings` setting allows the kitchen pilot to read a fixed set of sensors without changing global Assist exposure.
-- Administrators can inspect the latest 256 kitchen decisions and timings, including observed model replies. The timing history contains no utterances or sensor values.
+- Administrators can inspect the latest 256 kitchen decisions and timings, including observed model replies and counts of failed and repeated tool calls. The timing history contains no utterances or sensor values.
 - Restart Home Assistant Core after installing and enable the pilot again with `echo_experience.set_kitchen_nlu`. Both settings default to off. See `docs/kitchen-nlu.md` for examples, permissions and reporting.
 
 ## 0.20.0 - Kitchen voice pilot with LLM fallback

@@ -282,6 +282,7 @@ class Experience:
             data=event.data
             if data.get('event_type')=='finished' and data.get('timer_id'):
                 self.ringing.setdefault(p['id'],{})[data['timer_id']]={'id':data['timer_id'],'name':data.get('name') or 'Timer','total_seconds':data.get('total_seconds'),'finished_at':time.time(),'runtime':'dashboard'}
+            self.pilot.timer_event(p,p['device_id'],data)
             # Native Voice Satellite owns audio and completion/dismissal; no duplicate alarm.
             self.hass.bus.async_fire(EVENT,{'device':p['id'],'timers':self.timers(p),'ringing':self.ringing_timers(p),'timer_event':dict(data)})
             if self.screen_hold:self.screen_hold.schedule(p)
@@ -297,7 +298,8 @@ class Experience:
         kind,timer_id=data.get('event_type'),data.get('timer_id')
         if kind=='finished' and timer_id:
             self.ringing.setdefault(p['id'],{})[timer_id]={'id':timer_id,'name':data.get('name') or 'Timer','total_seconds':data.get('total_seconds'),'finished_at':time.time(),'runtime':'native'}
-        elif kind=='dismissed' and timer_id:
+        self.pilot.timer_event(p,ident['device_id'],data)
+        if kind=='dismissed' and timer_id:
             # Silenced on the Kiosk (tap, stop word or vs_cancel): the device's own report, never a guess.
             self.forget(p,[timer_id])
             for waiter in self.native_waiters:
@@ -780,7 +782,7 @@ class Experience:
             service=await lighting.apply(self.hass,area,rule,light,action,args.get('brightness_pct'),context,check_route)
             return {'status':'request_accepted','entity_id':light,'service':service}
 
-    async def execute(self,p,action,args,context=None,origin=None):
+    async def execute(self,p,action,args,context=None,origin=None,*,pilot_repeat=False):
         if action in ('power','lights') and self.relay_control(p,origin):
             return await self.assist_power(p,args,context,origin)
         if p.get('voice_output') and (self.profile(p['id'])!=p or (origin and origin not in device_ids(p))):
@@ -813,7 +815,10 @@ class Experience:
                 # The model supplies a length even when none was said ("set a party timer", a mishearing of
                 # "five minute", became an hour). A spoken request has to name one; the card sends no words.
                 said=user_said()
-                if said and not states_a_length(said):raise ValueError(NO_LENGTH)
+                if pilot_repeat:
+                    # Only the pilot can supply this keyword, never a model or card argument.
+                    if not self.pilot.consume_repeat(p,origin,seconds):raise ValueError(NO_LENGTH)
+                elif said and not states_a_length(said):raise ValueError(NO_LENGTH)
                 before=set(manager.timers)
                 hours,remainder=divmod(seconds,3600)
                 minutes,secs=divmod(remainder,60)

@@ -52,7 +52,7 @@ class KitchenTelemetry:
             self.unsubscribe = async_subscribe_chat_logs(hass, self.on_content)
         self.finish(key, "superseded")
         timeout = asyncio.get_running_loop().call_later(30, self.finish, key, "expired")
-        self.pending[key] = (row, start, timeout)
+        self.pending[key] = (row, start, timeout, set())
         row["reply"] = "pending"
 
     @callback
@@ -61,23 +61,48 @@ class KitchenTelemetry:
             return
         content = data.get("content") or {}
         role = content.get("role")
-        row, start, _ = self.pending[key]
+        row, start, _, seen = self.pending[key]
         if role == "user":
             self.finish(key, "superseded")
         elif role == "assistant":
             if calls := content.get("tool_calls"):
                 row.setdefault("first_tool_ms", elapsed(start))
                 row["tool_calls"] = row.get("tool_calls", 0) + len(calls)
+                for call in calls:
+                    name = (
+                        call.get("tool_name")
+                        if isinstance(call, dict)
+                        else getattr(call, "tool_name", None)
+                    )
+                    if isinstance(name, str) and name:
+                        if name in seen:
+                            row["repeated_tool_calls"] = (
+                                row.get("repeated_tool_calls", 0) + 1
+                            )
+                        seen.add(name)
             elif content.get("content"):
                 row["reply_ms"] = elapsed(start)
                 self.finish(key, "observed")
         elif role == "tool_result":
             row["last_tool_result_ms"] = elapsed(start)
+            wrapped = content.get("result") or {}
+            if not isinstance(wrapped, dict):
+                return
+            data = wrapped.get("data", content.get("tool_result")) or {}
+            if wrapped.get("error") or (
+                isinstance(data, dict)
+                and (
+                    data.get("error")
+                    or data.get("failed")
+                    or data.get("status") in ("failed", "unconfirmed")
+                )
+            ):
+                row["failed_tool_calls"] = row.get("failed_tool_calls", 0) + 1
 
     @callback
     def finish(self, key, status):
         if pending := self.pending.pop(key, None):
-            row, _, timeout = pending
+            row, _, timeout, _ = pending
             timeout.cancel()
             row["reply"] = status
             if not self.pending:

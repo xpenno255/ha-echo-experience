@@ -5,6 +5,7 @@ import logging
 import math
 import re
 import time
+from datetime import timedelta
 
 import voluptuous as vol
 from homeassistant.auth.permissions.const import POLICY_CONTROL, POLICY_READ
@@ -43,6 +44,8 @@ FEELS = "sensor.accuweather_home_realfeel_temperature"
 READINGS = frozenset((LOAD, GRID, BATTERY, CHARGE, KITCHEN, OUTSIDE, FEELS, *PV))
 WHAT = r"(?:what is|what's|tell me) (?:the )?"
 TIMER = r"(?:the |my )?timer"
+REPEAT_WINDOW = 120
+ROOMS = r"living room|bedroom(?: 2| two)?|study|hall|studio|utility"
 SPAN = re.compile(r"(\d{1,5}|[a-z]+(?:[ -][a-z]+)?)[ -](hours?|minutes?|seconds?)\b")
 
 
@@ -76,6 +79,12 @@ def span_seconds(text):
 
 
 def timer_request(words):
+    if re.fullmatch(rf"restart {TIMER}|set (?:it|{TIMER}) again", words):
+        return "timer.repeat", None
+    if "timer" not in words and (
+        m := re.fullmatch(r"(?:add|give me) another (.+)", words)
+    ):
+        return "timer.more", span_seconds(m[1])
     if re.fullmatch(
         rf"how (?:long|much time) (?:is )?(?:left|remaining) (?:on|for) {TIMER}|how long until {TIMER} (?:ends|finishes)",
         words,
@@ -89,18 +98,55 @@ def timer_request(words):
     ):
         return "timer.add", span_seconds(m[1] or m[2])
     if m := re.fullmatch(
-        r"(?:set|start) (?:a |an )?(?:timer for (.+)|(.+) timer)", words
+        r"(?:set|start) (?:a |an )?(?:timer for (.+)|(.+) timer(?: up)?)", words
     ):
         return "timer.start", span_seconds(m[1] or m[2])
     return None
 
 
+WEATHER = {
+    "forecast": r"(?:(?:what's|what is|how's|how is) (?:the )?(?:weather|forecast|weather forecast)(?: like)?|tell me the forecast)",
+    "rain": r"(?:is it going to rain|will it rain|what(?:'s| is) the chance of rain)",
+    "high": r"what(?:'s| is) the (?:high|highest temperature|maximum temperature)",
+}
+
+
+def daily_answer(forecast, focus, day):
+    """Use only a dated row for the requested local calendar day."""
+    wanted = dt.now().date() + timedelta(days=int(day == "tomorrow"))
+    for row in forecast["daily"]:
+        stamp = dt.parse_datetime(row.get("datetime", ""))
+        if stamp and dt.as_local(stamp).date() == wanted:
+            break
+    else:
+        raise Defer("unavailable")
+    if focus == "rain":
+        chance = float(row["precipitation_probability"])
+        if not 0 <= chance <= 100:
+            raise Defer("invalid_reading")
+        return f"There's a {chance:g} percent chance of precipitation {day}."
+    high = float(row["temperature"])
+    if forecast["temperature_unit"] != "\u00b0C" or not math.isfinite(high):
+        raise Defer("invalid_reading")
+    if focus == "high":
+        return f"The forecast high {day} is {high:g} degrees Celsius."
+    condition = (
+        row["condition"].replace("-", " ").replace("partlycloudy", "partly cloudy")
+    )
+    if not re.fullmatch(r"[a-z ]{1,32}", condition) or condition in (
+        "unknown",
+        "unavailable",
+    ):
+        raise Defer("unavailable")
+    return f"{day.capitalize()} looks {condition}, with a high of {high:g} degrees Celsius."
+
+
 HOUSEHOLD = {
-    "temperature.outside": rf"{WHAT}(?:outside temperature|outdoor temperature|temperature outside)|how (?:warm|cold|hot) is it outside",
+    "temperature.outside": rf"{WHAT}(?:current )?(?:outside temperature|outdoor temperature|temperature outside)|how (?:warm|cold|hot) is it outside",
     "temperature.feels_like": rf"{WHAT}(?:real ?feel|real field|feels? like|apparent) temperature(?: outside)?|what does it feel like outside|what's it feel like outside",
     "battery.status": (
-        rf"{WHAT}(?:home |house )?battery (?:charge|level|percentage|state of charge)"
-        rf"|{WHAT}(?:charge|level) of the home battery"
+        rf"{WHAT}(?:current )?(?:home |house )?battery (?:charge|level|percentage|state of charge)"
+        rf"|{WHAT}(?:current )?(?:charge|level) of the home battery"
         r"|how (?:full|charged) is (?:the |our )(?:home |house )?battery"
         r"|how much charge is (?:left )?in the (?:home )?battery|how much (?:home )?battery is left"
     ),
@@ -139,8 +185,16 @@ def recognize(text):
         return "room.identify", None
     if re.fullmatch(rf"are (?:the )?{LIGHT} (?:on|off)", words):
         return "device.status", None
+    for focus, pattern in WEATHER.items():
+        if m := re.fullmatch(rf"{pattern}(?: (?:for )?(today|tomorrow))?", words):
+            return "weather." + focus, m[1] or "today"
+    if m := re.fullmatch(
+        rf"{WHAT}(?:current )?({ROOMS}) temperature|(?:{WHAT}(?:current )?temperature|how (?:warm|hot|cold) is it) in (?:the )?({ROOMS})",
+        words,
+    ):
+        return "temperature.other", (m[1] or m[2]).replace(" two", " 2")
     if re.fullmatch(
-        r"(?:what's|what is) (?:the )?(?:kitchen temperature|temperature(?: in (?:here|(?:the )?kitchen|this room))?)|how (?:warm|cold|hot) is it (?:in here|in the kitchen|in this room)",
+        rf"{WHAT}(?:current )?(?:kitchen temperature|temperature(?: in (?:here|(?:the )?kitchen|this room))?)|how (?:warm|cold|hot) is it (?:in here|in the kitchen|in this room)",
         words,
     ):
         return "temperature.room", None
@@ -178,6 +232,7 @@ class KitchenPilot:
         self.counts = {"direct": 0, "fallback": 0, "failed": 0}
         self.last = None
         self.timer_lock = asyncio.Lock()
+        self.finished = None
         self.household_readings = False
         self.telemetry = KitchenTelemetry()
 
@@ -214,6 +269,7 @@ class KitchenPilot:
 
     def disable(self):
         self.enabled = self.household_readings = False
+        self.finished = None
         self.telemetry.close()
 
     def status(self):
@@ -230,6 +286,46 @@ class KitchenPilot:
             self.runtime.hass, route, intent, start, reason, dispatch
         )
         self.last = {field: row[field] for field in ("route", "intent", "ms")}
+
+    def timer_event(self, profile, owner, event):
+        if not self.enabled or not self.owns(profile):
+            return
+        kind = event.get("event_type")
+        if kind in ("started", "cancelled", "canceled"):
+            self.finished = None
+        if kind != "finished":
+            return
+        self.finished = None
+        if not event.get("timer_id") or len(self.runtime.ringing_timers(profile)) != 1:
+            return
+        if any(t["id"] != event["timer_id"] for t in self.runtime.timers(profile)):
+            return
+        try:
+            seconds = int(event.get("total_seconds"))
+        except (ValueError, TypeError, OverflowError):
+            return
+        if 1 <= seconds <= 86400:
+            self.finished = (owner, seconds, time.monotonic())
+
+    def recent_seconds(self, origin):
+        if self.finished:
+            owner, seconds, when = self.finished
+            if owner == origin and 0 <= time.monotonic() - when <= REPEAT_WINDOW:
+                return seconds
+        return None
+
+    def consume_repeat(self, profile, origin, seconds):
+        if (
+            not self.enabled
+            or not self.owns(profile)
+            or not self.timer_lock.locked()
+            or self.recent_seconds(origin) != seconds
+            or self.runtime.timers(profile)
+            or self.runtime.ringing_timers(profile)
+        ):
+            return False
+        self.finished = None
+        return True
 
     def prepare_timer(self, p, origin, op, seconds, user):
         runtime = self.runtime
@@ -251,6 +347,17 @@ class KitchenPilot:
         if runtime.ringing_timers(p):
             raise Defer("ringing")
         timers = runtime.timers(p)
+        if timers:
+            self.finished = None
+        if op == "repeat" or (op in ("add", "more") and not timers):
+            previous = self.recent_seconds(origin)
+            if previous is None:
+                raise Defer("no_recent_timer")
+            if op == "repeat":
+                seconds = previous
+            op = "start"
+        elif op == "more":
+            raise Defer("ambiguous_timer")
         if op == "start":
             if timers:
                 raise Defer("existing_timer")
@@ -350,7 +457,19 @@ class KitchenPilot:
                     raise Defer("permission")
                 if not self.enabled or runtime.voice_area(p, origin) != "kitchen":
                     raise ValueError
-                if kind == "light.power":
+                if kind.startswith("weather."):
+                    if user and not user.permissions.check_entity(
+                        p["weather"], POLICY_READ
+                    ):
+                        raise Defer("permission")
+                    weather = runtime.hass.states.get(p["weather"])
+                    if not weather or weather.state in ("unknown", "unavailable"):
+                        raise Defer("unavailable")
+                    forecast = await runtime.forecast(p)
+                    if not self.enabled or runtime.voice_area(p, origin) != "kitchen":
+                        raise Defer("validation")
+                    answer = daily_answer(forecast, kind.split(".")[1], value)
+                elif kind == "light.power":
                     route = runtime.assist_route(
                         p, origin, request.text, requested="kitchen"
                     )
@@ -379,9 +498,22 @@ class KitchenPilot:
                             p, origin, kind.split(".")[1], value, user
                         )
                         if args is not None:
+                            repeat = kind == "timer.repeat"
+                            if not repeat:
+                                self.finished = None
+                            if (
+                                kind in ("timer.add", "timer.more")
+                                and args["operation"] == "start"
+                            ):
+                                kind = "timer.followup"
                             dispatch = time.monotonic()
                             result = await runtime.execute(
-                                p, "timer", args, request.context, origin
+                                p,
+                                "timer",
+                                args,
+                                request.context,
+                                origin,
+                                pilot_repeat=repeat,
                             )
                             self.confirm_timer(args, result)
                 else:
@@ -447,6 +579,20 @@ class KitchenPilot:
                 return f"The kitchen lights are {status}."
         if kind == "temperature.room" and self.household_readings:
             return f"The kitchen is {number(KITCHEN, '\u00b0C'):g} degrees Celsius."
+        if kind == "temperature.other":
+            matches = [
+                item.entity_id
+                for item in hass.states.async_all("climate")
+                if item.attributes.get("friendly_name", "").casefold() == value
+                and async_should_expose(hass, "conversation", item.entity_id)
+            ]
+            if len(matches) != 1:
+                raise Defer("ambiguous_room" if matches else "not_exposed")
+            attrs = state(matches[0]).attributes
+            temp = float(attrs["current_temperature"])
+            if attrs.get("temperature_unit") != "\u00b0C" or not math.isfinite(temp):
+                raise Defer("invalid_reading")
+            return f"The {value} is {temp:g} degrees Celsius."
         if kind == "temperature.outside":
             return f"It's {number(OUTSIDE, '\u00b0C'):g} degrees Celsius outside."
         if kind == "temperature.feels_like":
