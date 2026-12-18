@@ -13,6 +13,7 @@ from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.util import dt
 
 from . import core, power
+from .kitchen_telemetry import KitchenTelemetry
 
 _LOGGER = logging.getLogger(__name__)
 DOMAIN = "echo_experience"
@@ -32,6 +33,82 @@ HOW_MANY = re.compile(
     rf"how many ({UNITS}) (?:are there )?in (a|an|\d+(?:\.\d+)?) ({UNITS})"
 )
 PV = tuple(f"sensor.alphaess_pv{i}_power" for i in range(1, 5))
+LOAD = "sensor.alphaess_house_load_local"
+GRID = "sensor.alphaess_power_grid"
+BATTERY = "sensor.alphaess_power_battery"
+CHARGE = "sensor.alphaess_soc_battery"
+KITCHEN = "sensor.kitchen_current_temperature"
+OUTSIDE = "sensor.met_office_weoley_castle_temperature"
+FEELS = "sensor.accuweather_home_realfeel_temperature"
+READINGS = frozenset((LOAD, GRID, BATTERY, CHARGE, KITCHEN, OUTSIDE, FEELS, *PV))
+WHAT = r"(?:what is|what's|tell me) (?:the )?"
+TIMER = r"(?:the |my )?timer"
+SPAN = re.compile(r"(\d{1,5}|[a-z]+(?:[ -][a-z]+)?)[ -](hours?|minutes?|seconds?)\b")
+
+
+class Defer(ValueError):
+    """A fixed reason safe for telemetry."""
+
+
+def span_seconds(text):
+    total, previous = 0, 86400
+    while text:
+        m = SPAN.match(text)
+        if not m:
+            raise Defer("invalid_duration")
+        unit = core.TIMER_UNITS[m[2]]
+        if unit >= previous:
+            raise Defer("invalid_duration")
+        try:
+            count = int(amount(m[1].replace("-", " ")))
+        except ValueError as err:
+            raise Defer("invalid_duration") from err
+        total += count * unit
+        previous = unit
+        text = text[m.end() :]
+        if text:
+            if not text.startswith(" ") or text == " and":
+                raise Defer("invalid_duration")
+            text = text[1:].removeprefix("and ")
+    if not 1 <= total <= 86400:
+        raise Defer("invalid_duration")
+    return total
+
+
+def timer_request(words):
+    if re.fullmatch(
+        rf"how (?:long|much time) (?:is )?(?:left|remaining) (?:on|for) {TIMER}|how long until {TIMER} (?:ends|finishes)",
+        words,
+    ):
+        return "timer.status", None
+    if m := re.fullmatch(rf"(cancel|stop|pause|resume|unpause) {TIMER}", words):
+        op = {"stop": "cancel", "unpause": "resume"}.get(m[1], m[1])
+        return "timer." + op, None
+    if m := re.fullmatch(
+        rf"add (?:another )?(.+?) (?:to|on) {TIMER}|extend {TIMER} by (.+)", words
+    ):
+        return "timer.add", span_seconds(m[1] or m[2])
+    if m := re.fullmatch(
+        r"(?:set|start) (?:a |an )?(?:timer for (.+)|(.+) timer)", words
+    ):
+        return "timer.start", span_seconds(m[1] or m[2])
+    return None
+
+
+HOUSEHOLD = {
+    "temperature.outside": rf"{WHAT}(?:outside temperature|outdoor temperature|temperature outside)|how (?:warm|cold|hot) is it outside",
+    "temperature.feels_like": rf"{WHAT}(?:real ?feel|real field|feels? like|apparent) temperature(?: outside)?|what does it feel like outside|what's it feel like outside",
+    "battery.status": (
+        rf"{WHAT}(?:home |house )?battery (?:charge|level|percentage|state of charge)"
+        rf"|{WHAT}(?:charge|level) of the home battery"
+        r"|how (?:full|charged) is (?:the |our )(?:home |house )?battery"
+        r"|how much charge is (?:left )?in the (?:home )?battery|how much (?:home )?battery is left"
+    ),
+    "energy.battery": r"is (?:the |our )(?:home |house )?battery (?:charging|discharging)|are we running off the battery|how much power is the (?:home )?battery supplying",
+    "energy.grid": r"are we (?:importing or exporting|importing|exporting)(?: electricity| power)?|how much (?:power|electricity) are we (?:importing|exporting)(?: (?:from|to) the grid)?|what(?:'s| is) the grid power",
+    "energy.solar": r"(?:what's|what is) (?:the |our )?(?:solar output|solar production|solar generation)|how much (?:solar|solar power|electricity|power) are (?:we|the solar panels) (?:producing|generating)",
+    "energy.load": r"how much (?:power|electricity|energy) (?:is the house|are we) using(?: right now)?|what(?:'s| is) (?:the house load|our power usage)",
+}
 
 
 def amount(text):
@@ -63,19 +140,13 @@ def recognize(text):
     if re.fullmatch(rf"are (?:the )?{LIGHT} (?:on|off)", words):
         return "device.status", None
     if re.fullmatch(
-        r"(?:what's|what is) (?:the )?(?:kitchen temperature|temperature(?: in (?:here|the kitchen))?)|how (?:warm|cold|hot) is it (?:in here|in the kitchen)",
+        r"(?:what's|what is) (?:the )?(?:kitchen temperature|temperature(?: in (?:here|(?:the )?kitchen|this room))?)|how (?:warm|cold|hot) is it (?:in here|in the kitchen|in this room)",
         words,
     ):
         return "temperature.room", None
-    if words in (
-        "how much solar power are we generating",
-        "how much solar are we generating",
-        "what's our solar production",
-        "how much power are the solar panels producing",
-    ):
-        return "energy.solar", None
-    if words in ("how much electricity are we using", "how much power are we using"):
-        return "energy.load", None
+    for kind, pattern in HOUSEHOLD.items():
+        if re.fullmatch(pattern, words):
+            return kind, None
     if m := MEASURE.fullmatch(words):
         value, source, target = m.groups()
         return "unit.convert", core.convert(amount(value), source, target, said=text)
@@ -87,22 +158,7 @@ def recognize(text):
         words,
     ):
         return "light.power", power.command(words)[0]
-    if words in (
-        "how long is left on the timer",
-        "how much time is left on the timer",
-        "how long left on the timer",
-        "how long is left on my timer",
-    ):
-        return "timer.status", None
-    m = re.fullmatch(
-        r"(?:set|start) (?:a |an )?(?:timer for )?(\d{1,5}|[a-z]+(?: [a-z]+)?)[ -](seconds?|minutes?|hours?)( timer)?",
-        words,
-    )
-    if m and ("timer for " in words) != bool(m[3]):
-        seconds = int(amount(m[1])) * core.TIMER_UNITS[m[2]]
-        if 1 <= seconds <= 86400:
-            return "timer.start", seconds
-    return None
+    return timer_request(words)
 
 
 def duration(seconds):
@@ -122,6 +178,8 @@ class KitchenPilot:
         self.counts = {"direct": 0, "fallback": 0, "failed": 0}
         self.last = None
         self.timer_lock = asyncio.Lock()
+        self.household_readings = False
+        self.telemetry = KitchenTelemetry()
 
     @staticmethod
     def owns(profile):
@@ -133,31 +191,125 @@ class KitchenPilot:
         hass = self.runtime.hass
 
         async def toggle(call):
-            self.enabled = call.data["enabled"] is True
+            if call.data["enabled"] is True:
+                self.enabled = True
+                self.household_readings = call.data.get("household_readings") is True
+            else:
+                self.disable()
 
         async_register_admin_service(
             hass,
             DOMAIN,
             SERVICE,
             toggle,
-            schema=vol.Schema({vol.Required("enabled"): bool}),
+            schema=vol.Schema(
+                {
+                    vol.Required("enabled"): bool,
+                    vol.Optional("household_readings"): bool,
+                }
+            ),
         )
         entry.async_on_unload(lambda: hass.services.async_remove(DOMAIN, SERVICE))
+        entry.async_on_unload(self.disable)
+
+    def disable(self):
+        self.enabled = self.household_readings = False
+        self.telemetry.close()
 
     def status(self):
         return {
             "enabled": self.enabled,
+            "household_readings": self.household_readings,
             "counts": self.counts.copy(),
-            "last": self.last,
+            "last": dict(self.last) if self.last else None,
         }
 
-    def record(self, route, intent, start):
+    def record(self, route, intent, start, reason, dispatch=None):
         self.counts[route] += 1
-        self.last = {
-            "route": route,
-            "intent": intent,
-            "ms": round((time.monotonic() - start) * 1000, 2),
-        }
+        row = self.telemetry.record(
+            self.runtime.hass, route, intent, start, reason, dispatch
+        )
+        self.last = {field: row[field] for field in ("route", "intent", "ms")}
+
+    def prepare_timer(self, p, origin, op, seconds, user):
+        runtime = self.runtime
+        manager = runtime.timer_manager()
+        target = runtime.timer_identity(p, origin)
+        if (
+            not self.enabled
+            or runtime.voice_area(p, origin) != "kitchen"
+            or not manager
+            or not manager.is_timer_device(origin)
+            or not target
+            or target["device_id"] != origin
+        ):
+            raise Defer("timer_owner")
+        if user and not user.permissions.check_entity(
+            target["satellite"], POLICY_CONTROL
+        ):
+            raise Defer("permission")
+        if runtime.ringing_timers(p):
+            raise Defer("ringing")
+        timers = runtime.timers(p)
+        if op == "start":
+            if timers:
+                raise Defer("existing_timer")
+            return {
+                "operation": "start",
+                "seconds": seconds,
+            }, f"Timer set for {duration(seconds)}."
+        if len(timers) != 1:
+            raise Defer("multiple_timers" if timers else "no_timer")
+        timer = timers[0]
+        owner = manager.timers.get(timer["id"])
+        if not timer["id"] or not owner or owner.device_id != origin:
+            raise Defer("timer_owner")
+        if (
+            timer["seconds_left"] <= 0
+            or (op in ("pause", "add") and not timer["is_active"])
+            or (op == "resume" and timer["is_active"])
+        ):
+            raise Defer("timer_state")
+        if op == "status":
+            remaining = duration(int(timer["seconds_left"]))
+            if not timer["is_active"]:
+                return None, f"The timer is paused with {remaining} left."
+            return None, f"There's {remaining} left."
+        args = {"operation": op, "timer_id": timer["id"]}
+        if op == "add":
+            if max(timer["total_seconds"], timer["seconds_left"]) + seconds > 86400:
+                raise Defer("invalid_duration")
+            args["seconds"] = seconds
+            return args, f"Added {duration(seconds)}."
+        return args, {
+            "cancel": "Timer cancelled.",
+            "pause": "Timer paused.",
+            "resume": "Timer resumed.",
+        }[op]
+
+    @staticmethod
+    def confirm_timer(args, result):
+        """Check the returned timer snapshot before speaking a confirmation."""
+        if result.get("status") != "completed":
+            raise ValueError
+        op = args["operation"]
+        if op == "start":
+            # The runtime already verifies creation against the owning device.
+            return
+        timer_id = args["timer_id"]
+        timer = next((t for t in result["timers"] if t["id"] == timer_id), None)
+        if any(t["id"] == timer_id for t in result["ringing"]):
+            raise ValueError
+        if op == "cancel":
+            if timer is not None:
+                raise ValueError
+        elif (
+            not timer
+            or timer["is_active"] != (op != "pause")
+            or op == "add"
+            and result.get("added_seconds") != args["seconds"]
+        ):
+            raise ValueError
 
     async def respond(self, request):
         """None continues the same Echo Home turn. Never delegate an attempted write."""
@@ -177,14 +329,16 @@ class KitchenPilot:
             )
             if not satellite:
                 return None
-        except Exception:
+        except Exception:  # noqa: BLE001 - leave unresolved devices to Echo Home
             return None
 
-        attempted = False
+        dispatch = None
+        reason = "unrecognized"
         try:
             proposal = recognize(request.text)
             if proposal:
                 kind, value = proposal
+                reason = "missing_evidence"
                 user_id = request.context.user_id
                 user = (
                     await runtime.hass.auth.async_get_user(user_id) if user_id else None
@@ -193,7 +347,7 @@ class KitchenPilot:
                     not user
                     or not user.permissions.check_entity(satellite, POLICY_CONTROL)
                 ):
-                    raise ValueError
+                    raise Defer("permission")
                 if not self.enabled or runtime.voice_area(p, origin) != "kitchen":
                     raise ValueError
                 if kind == "light.power":
@@ -207,7 +361,7 @@ class KitchenPilot:
                         or route.entity != p.get("room_light")
                     ):
                         raise ValueError
-                    attempted = True
+                    dispatch = time.monotonic()
                     result = await runtime.assist_power(
                         p,
                         {"room": "kitchen"},
@@ -219,52 +373,39 @@ class KitchenPilot:
                     if result.get("status") != "request_accepted":
                         raise ValueError
                     answer = "OK."
-                elif kind == "timer.start":
+                elif kind.startswith("timer."):
                     async with self.timer_lock:
-                        target = runtime.timer_identity(p, origin)
-                        manager = runtime.timer_manager()
-                        if (
-                            not self.enabled
-                            or runtime.voice_area(p, origin) != "kitchen"
-                            or not manager
-                            or not manager.is_timer_device(origin)
-                            or runtime.timers(p)
-                            or runtime.ringing_timers(p)
-                            or not target
-                            or target["device_id"] != origin
-                            or (
-                                user
-                                and not user.permissions.check_entity(
-                                    target["satellite"], POLICY_CONTROL
-                                )
-                            )
-                        ):
-                            raise ValueError
-                        attempted = True
-                        result = await runtime.execute(
-                            p,
-                            "timer",
-                            {"operation": "start", "seconds": value},
-                            request.context,
-                            origin,
+                        args, answer = self.prepare_timer(
+                            p, origin, kind.split(".")[1], value, user
                         )
-                        if result.get("status") != "completed":
-                            raise ValueError
-                        answer = f"Timer set for {duration(value)}."
+                        if args is not None:
+                            dispatch = time.monotonic()
+                            result = await runtime.execute(
+                                p, "timer", args, request.context, origin
+                            )
+                            self.confirm_timer(args, result)
                 else:
                     answer = self.read(p, kind, value, user)
                 if answer:
-                    self.record("direct", kind, start)
+                    self.record(
+                        "direct",
+                        kind,
+                        start,
+                        "action" if dispatch is not None else "answer",
+                        dispatch,
+                    )
                     return answer
-        except Exception as err:
-            if attempted:
-                self.record("failed", kind, start)
+        except Exception as err:  # noqa: BLE001 - never retry a dispatched action
+            if dispatch is not None:
+                self.record("failed", kind, start, "unconfirmed", dispatch)
                 _LOGGER.warning(
                     "Kitchen NLU could not confirm %s (%s)", kind, type(err).__name__
                 )
                 return "I couldn't confirm that. Please check before trying again."
             _LOGGER.debug("Kitchen NLU deferred %s (%s)", kind, type(err).__name__)
-        self.record("fallback", kind, start)
+            reason = str(err) if isinstance(err, Defer) else "validation"
+        if self.enabled:
+            self.record("fallback", kind, start, reason)
         return None
 
     def read(self, profile, kind, value, user):
@@ -272,14 +413,25 @@ class KitchenPilot:
         hass = runtime.hass
 
         def state(entity):
-            if not async_should_expose(hass, "conversation", entity) or (
-                user and not user.permissions.check_entity(entity, POLICY_READ)
-            ):
-                raise ValueError
+            if user and not user.permissions.check_entity(entity, POLICY_READ):
+                raise Defer("permission")
+            if not (
+                self.household_readings and entity in READINGS
+            ) and not async_should_expose(hass, "conversation", entity):
+                raise Defer("not_exposed")
             item = hass.states.get(entity)
             if not item or item.state in ("unknown", "unavailable", ""):
-                raise ValueError
+                raise Defer("unavailable")
             return item
+
+        def number(entity, unit):
+            item = state(entity)
+            if item.attributes.get("unit_of_measurement") != unit:
+                raise Defer("unit")
+            value = float(item.state)
+            if not math.isfinite(value):
+                raise Defer("invalid_reading")
+            return value
 
         if kind == "clock":
             return dt.now().strftime("It's %I:%M %p.").replace("It's 0", "It's ")
@@ -293,6 +445,29 @@ class KitchenPilot:
             status = state(light).state
             if status in ("on", "off"):
                 return f"The kitchen lights are {status}."
+        if kind == "temperature.room" and self.household_readings:
+            return f"The kitchen is {number(KITCHEN, '\u00b0C'):g} degrees Celsius."
+        if kind == "temperature.outside":
+            return f"It's {number(OUTSIDE, '\u00b0C'):g} degrees Celsius outside."
+        if kind == "temperature.feels_like":
+            return (
+                f"It feels like {number(FEELS, '\u00b0C'):g} degrees Celsius outside."
+            )
+        if kind == "battery.status":
+            charge = number(CHARGE, "%")
+            if 0 <= charge <= 100:
+                return f"The home battery is {charge:g} percent charged."
+            raise Defer("invalid_reading")
+        if kind == "energy.grid":
+            watts = number(GRID, "W")
+            if not watts:
+                return "The grid flow is zero watts."
+            return f"We're {'importing' if watts > 0 else 'exporting'} {abs(watts):.0f} watts."
+        if kind == "energy.battery":
+            watts = number(BATTERY, "W")
+            if abs(watts) <= 100:
+                return "The home battery is idle."
+            return f"The battery is {'charging' if watts < 0 else 'discharging'} at {abs(watts):.0f} watts."
         if kind == "temperature.room":
             attrs = state("climate.kitchen").attributes
             temp = float(attrs["current_temperature"])
@@ -301,28 +476,11 @@ class KitchenPilot:
         if kind in ("energy.solar", "energy.load"):
             solar = kind == "energy.solar"
             total = 0
-            for entity in PV if solar else ("sensor.alphaess_house_load_local",):
-                item = state(entity)
-                watts = float(item.state)
-                if (
-                    item.attributes.get("unit_of_measurement") != "W"
-                    or not math.isfinite(watts)
-                    or watts < 0
-                ):
-                    return None
+            for entity in PV if solar else (LOAD,):
+                watts = number(entity, "W")
+                if watts < 0:
+                    raise Defer("invalid_reading")
                 total += watts
             subject = "Solar panels are generating" if solar else "The house is using"
             return f"{subject} {total:.0f} watts."
-        if (
-            kind == "timer.status"
-            and runtime.timer_manager()
-            and not runtime.ringing_timers(profile)
-        ):
-            timers = runtime.timers(profile)
-            if (
-                len(timers) == 1
-                and timers[0]["is_active"]
-                and timers[0]["seconds_left"] >= 1
-            ):
-                return f"There's {duration(int(timers[0]['seconds_left']))} left."
         return None

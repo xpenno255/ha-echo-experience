@@ -1,23 +1,31 @@
 """Exercise the Echo Home hook with no lights, timers or models on the network."""
 
+import asyncio
 from types import SimpleNamespace as NS
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, Mock, patch
 
+from homeassistant.components.conversation import chat_log
+from homeassistant.exceptions import Unauthorized
+from homeassistant.helpers import llm
+from test_timer_bridge import ListBase
+
 from custom_components.echo_experience import kitchen_nlu as nlu
+from custom_components.echo_experience import ws_kitchen_nlu
 from custom_components.echo_experience.light_holds import LightHolds
+from kitchen_nlu_report import report
 
 
 class PilotTests(IsolatedAsyncioTestCase):
     def setUp(self):
-        self.p = dict(
-            id="echo_show_8",
-            area_id="kitchen",
-            device_id="show",
-            satellite="assist_satellite.show",
-            room_light="light.group",
-            native=dict(device_id="native", satellite="assist_satellite.native"),
-        )
+        self.p = {
+            "id": "echo_show_8",
+            "area_id": "kitchen",
+            "device_id": "show",
+            "satellite": "assist_satellite.show",
+            "room_light": "light.group",
+            "native": {"device_id": "native", "satellite": "assist_satellite.native"},
+        }
         self.states = {
             "light.group": NS(state="off"),
             "climate.kitchen": NS(
@@ -26,7 +34,7 @@ class PilotTests(IsolatedAsyncioTestCase):
             ),
         }
         self.hass = NS(
-            states=NS(get=self.states.get), auth=NS(async_get_user=AsyncMock())
+            data={}, states=NS(get=self.states.get), auth=NS(async_get_user=AsyncMock())
         )
         self.r = NS(
             hass=self.hass,
@@ -41,7 +49,10 @@ class PilotTests(IsolatedAsyncioTestCase):
                 )
             ),
             assist_power=AsyncMock(return_value={"status": "request_accepted"}),
-            timer_manager=lambda: NS(is_timer_device=lambda device: device == "native"),
+            timer_manager=lambda: NS(
+                is_timer_device=lambda device: device == "native",
+                timers={"t": NS(device_id="native")},
+            ),
             timers=lambda p: [],
             ringing_timers=lambda p: [],
             timer_identity=lambda p, origin: p["native"],
@@ -150,11 +161,14 @@ class PilotTests(IsolatedAsyncioTestCase):
         self.r.assist_power.assert_awaited_once()
 
     async def test_timers(self):
+        self.assertEqual(
+            nlu.recognize("set a twenty-five-minute timer"), ("timer.start", 1500)
+        )
         self.assertIn("5 minutes", await self.say("Start a five-minute timer"))
         self.assertEqual(
             self.r.execute.call_args.args[2], {"operation": "start", "seconds": 300}
         )
-        self.r.timers = lambda p: [{"seconds_left": 92, "is_active": True}]
+        self.r.timers = lambda p: [{"id": "t", "seconds_left": 92, "is_active": True}]
         self.assertIn(
             "1 minute 32 seconds", await self.say("How long is left on the timer?")
         )
@@ -170,3 +184,302 @@ class PilotTests(IsolatedAsyncioTestCase):
             self.assertIn("couldn't confirm", await self.say(phrase))
             action.assert_awaited_once()
             self.assertEqual(self.pilot.last["route"], "failed")
+
+    async def test_invalid_and_ambiguous_timer_commands(self):
+        for phrase in (
+            "set a timer for 24 hours and 1 second",
+            "set a timer for a few minutes",
+            "set a timer for five minutes and",
+            "set a timer for 1 hour 2 hours",
+            "set an egg timer for 5 minutes",
+            "cancel all timers",
+            "cancel my pasta timer",
+            "cancel the timer and play music",
+            "don't pause my timer",
+            "add 30 seconds to the timer and stop",
+            "add 30 seconds to my shopping list",
+            "pause the timer",
+            "cancel the timer",
+            "resume the timer",
+            "extend the timer by a minute",
+        ):
+            self.assertIsNone(await self.say(phrase), phrase)
+        # The earlier hold handler can ask for clarification on mixed commands.
+        self.assertIsNone(nlu.recognize("cancel the timer and turn on the lights"))
+        await self.say("cancel the timer and turn on the lights")
+        self.r.execute.assert_not_awaited()
+        self.r.assist_power.assert_not_awaited()
+
+    async def test_only_one_local_timer(self):
+        timer = {
+            "id": "t",
+            "seconds_left": 80,
+            "total_seconds": 86400,
+            "is_active": True,
+        }
+        self.r.timers = lambda p: [timer]
+        for phrase in ("resume the timer", "add one second to the timer"):
+            self.assertIsNone(await self.say(phrase))
+        self.r.ringing_timers = lambda p: [{"id": "ringing"}]
+        self.assertIsNone(await self.say("cancel the timer"))
+        self.r.ringing_timers = lambda p: []
+        self.r.timers = lambda p: [timer, dict(timer, id="other")]
+        self.assertIsNone(await self.say("pause the timer"))
+        self.r.timers = lambda p: [dict(timer, id="other")]
+        self.assertIsNone(await self.say("pause the timer"))
+        self.assertIsNone(await self.say("How long is left on the timer?"))
+        self.r.timers = lambda p: [timer]
+        self.r.execute.return_value = {"status": "not_confirmed"}
+        self.assertIn("couldn't confirm", await self.say("cancel the timer"))
+        self.r.execute.assert_awaited_once()
+        self.assertEqual(
+            self.r.execute.call_args.args[2], {"operation": "cancel", "timer_id": "t"}
+        )
+        self.assertIn("dispatch_ms", self.pilot.telemetry.recent(1)[0])
+
+    def sensor(self, entity, value, unit):
+        self.states[entity] = NS(
+            state=str(value), attributes={"unit_of_measurement": unit}
+        )
+
+    async def test_household_opt_in_and_read_permission(self):
+        self.expose.return_value = False
+        self.sensor(nlu.KITCHEN, 19, "\u00b0C")
+        phrase = "What's the temperature in here?"
+        self.assertIsNone(await self.say(phrase))
+        self.assertEqual(self.pilot.telemetry.recent(1)[0]["reason"], "not_exposed")
+        with patch.object(nlu, "async_register_admin_service") as register:
+            self.pilot.register(Mock())
+        toggle = register.call_args.args[3]
+        await toggle(NS(data={"enabled": True, "household_readings": True}))
+        self.assertIn("19 degrees", await self.say(phrase))
+        self.assertIsNone(await self.say("Are the lights on?"))
+        self.hass.auth.async_get_user.return_value = NS(
+            permissions=NS(check_entity=lambda e, policy: e != nlu.KITCHEN)
+        )
+        self.assertIsNone(await self.say(phrase, user="restricted"))
+        self.assertEqual(self.pilot.telemetry.recent(1)[0]["reason"], "permission")
+        await toggle(NS(data={"enabled": True}))
+        self.assertFalse(self.pilot.household_readings)
+        self.assertIsNone(await self.say(phrase))
+
+    async def test_household_answers_and_bad_readings(self):
+        for entity, value, unit, question, answer in (
+            (
+                nlu.OUTSIDE,
+                -3,
+                "\u00b0C",
+                "What's the outside temperature?",
+                "-3 degrees",
+            ),
+            (nlu.FEELS, -6, "\u00b0C", "What does it feel like outside?", "-6 degrees"),
+            (
+                nlu.LOAD,
+                1210,
+                "W",
+                "How much power is the house using right now?",
+                "1210 watts",
+            ),
+            (
+                nlu.GRID,
+                -300,
+                "W",
+                "Are we importing or exporting?",
+                "exporting 300 watts",
+            ),
+            (
+                nlu.GRID,
+                100,
+                "W",
+                "How much electricity are we importing?",
+                "importing 100 watts",
+            ),
+            (nlu.GRID, 0, "W", "Are we importing?", "zero watts"),
+            (nlu.CHARGE, 73, "%", "How full is the home battery?", "73 percent"),
+            (
+                nlu.BATTERY,
+                -230,
+                "W",
+                "Is the battery charging?",
+                "charging at 230 watts",
+            ),
+            (
+                nlu.BATTERY,
+                280,
+                "W",
+                "Is the home battery discharging?",
+                "discharging at 280 watts",
+            ),
+            (nlu.BATTERY, 100, "W", "Is the battery charging?", "idle"),
+        ):
+            self.sensor(entity, value, unit)
+            self.assertIn(answer, await self.say(question))
+            self.sensor(entity, value, "bad")
+            self.assertIsNone(await self.say(question))
+            for bad in ("nan", "inf", "unknown", "unavailable", "bad"):
+                self.sensor(entity, bad, unit)
+                self.assertIsNone(await self.say(question))
+        self.sensor(nlu.CHARGE, 101, "%")
+        self.assertIsNone(await self.say("How much battery is left?"))
+        self.sensor(nlu.LOAD, -5, "W")
+        self.assertIsNone(await self.say("How much electricity are we using?"))
+        self.assertIsNone(await self.say("What's the temperature in the bedroom?"))
+        self.assertNotIn("1210 watts", str(self.pilot.telemetry.recent(256)))
+        self.r.execute.assert_not_awaited()
+
+    async def fallback_log(self, key):
+        log = chat_log.ChatLog(hass=self.hass, conversation_id=key)
+        token = chat_log.current_chat_log.set(log)
+        try:
+            self.assertIsNone(await self.say("private speech"))
+        finally:
+            chat_log.current_chat_log.reset(token)
+        return log
+
+    async def test_chat_log_round_trip_and_privacy(self):
+        t = self.pilot.telemetry
+        log = await self.fallback_log("private-key")
+        other = await self.fallback_log("private-other")
+        other.async_add_user_content(chat_log.UserContent(content="private speech"))
+        log.async_add_assistant_content_without_tools(
+            chat_log.AssistantContent(
+                agent_id="private", tool_calls=[NS(external=True, tool_name="private")]
+            )
+        )
+        log.async_add_assistant_content_without_tools(
+            chat_log.ToolResultContent(
+                agent_id="private",
+                tool_call_id="private",
+                tool_name="private",
+                result=llm.ToolResult(data={"value": "private"}),
+            )
+        )
+        log.async_add_assistant_content_without_tools(
+            chat_log.AssistantContent(agent_id="private", content="private answer")
+        )
+        await asyncio.sleep(0)
+        first, second = t.recent(2)
+        self.assertEqual(first["reply"], "observed")
+        self.assertEqual(first["tool_calls"], 1)
+        self.assertLessEqual(first["ms"], first["first_tool_ms"])
+        self.assertLessEqual(first["first_tool_ms"], first["last_tool_result_ms"])
+        self.assertLessEqual(first["last_tool_result_ms"], first["reply_ms"])
+        self.assertEqual(second["reply"], "superseded")
+        self.assertNotIn("private", str(t.recent(2)))
+        self.assertFalse(t.pending)
+        self.assertIsNone(t.unsubscribe)
+
+    async def test_telemetry_expiry_and_disable(self):
+        t = self.pilot.telemetry
+        await self.fallback_log("one")
+        await self.fallback_log("two")
+        handle = t.pending["one"][2]
+        t.finish("one", "expired")
+        self.assertTrue(handle.cancelled())
+        self.pilot.disable()
+        self.assertFalse(self.pilot.enabled)
+        self.assertEqual([r["reply"] for r in t.recent(2)], ["expired", "stopped"])
+        self.assertIsNone(t.unsubscribe)
+        self.assertFalse(t.pending)
+
+    def test_report_separates_reply_and_local_latency(self):
+        recent = [
+            dict(
+                seq=seq,
+                timestamp=123456,
+                route=route,
+                intent="clock",
+                reason="test",
+                ms=ms,
+                **extra,
+            )
+            for seq, route, ms, extra in (
+                (1, "direct", 90, {}),
+                (2, "direct", 2, {"dispatch_ms": 1}),
+                (3, "fallback", 0.4, {"reply_ms": 800}),
+                (4, "fallback", 0.2, {"reply": "expired"}),
+            )
+        ]
+        data = {
+            **self.pilot.status(),
+            "recent": recent,
+            "counts": {"direct": 2, "fallback": 2, "failed": 0},
+        }
+        text = "\n".join(report(data, after=1))
+        self.assertIn("Local answers and actions  n=1  median=2.00", text)
+        self.assertIn("Action dispatch  n=1  median=1.00", text)
+        self.assertIn("Local fallback decision  n=2  median=0.30", text)
+        self.assertIn("Observed fallback reply  n=1  median=800.00", text)
+        self.assertIn("expired", text)
+
+    async def test_diagnostics_are_admin_only_and_bounded(self):
+        connection = Mock()
+        msg = {"id": 1, "limit": 2}
+        self.hass.data[nlu.DOMAIN] = self.r
+        self.r.profile = Mock(return_value=self.p)
+        connection.user.is_admin = False
+        with self.assertRaises(Unauthorized):
+            ws_kitchen_nlu(self.hass, connection, msg)
+        connection.user.is_admin = True
+        connection.user.permissions.check_entity.return_value = False
+        ws_kitchen_nlu(self.hass, connection, msg)
+        connection.send_error.assert_called_once()
+        connection.user.permissions.check_entity.return_value = True
+        for _ in range(260):
+            await self.say("What time is it?")
+        ws_kitchen_nlu(self.hass, connection, msg)
+        data = connection.send_result.call_args.args[1]
+        self.assertEqual([row["seq"] for row in data["recent"]], [259, 260])
+        self.assertEqual(data["counts"]["direct"], 260)
+        self.assertEqual(len(self.pilot.telemetry.rows), 256)
+
+
+class PilotTimerListTests(ListBase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.kitchen.update(id="echo_show_8", area_id="kitchen")
+        self.runtime.voice_area = Mock(return_value="kitchen")
+        self.runtime.pilot.enabled = True
+
+    async def say(self, text):
+        return await self.runtime.pilot.respond(
+            NS(text=text, device_id="esp-kitchen", context=NS(user_id=None))
+        )
+
+    async def test_timer_lifecycle(self):
+        self.assertIn(
+            "1 minute 30 seconds",
+            await self.say("Set a timer for a minute and thirty seconds"),
+        )
+        self.assertIn("paused", await self.say("Pause my timer"))
+        self.assertIn(
+            "paused with 1 minute",
+            await self.say("How much time is remaining on the timer?"),
+        )
+        self.assertIsNone(await self.say("add 30 seconds to the timer"))
+        self.assertIn("resumed", await self.say("Resume the timer"))
+        self.assertIn("Added 30 seconds", await self.say("Add 30 seconds to the timer"))
+        self.assertIn("Added 1 minute", await self.say("Extend the timer by a minute"))
+        self.assertIn("3 minutes", await self.say("How long is left on the timer?"))
+        self.assertIn("cancelled", await self.say("Cancel the timer"))
+        self.assertFalse(self.runtime.timers(self.kitchen))
+        self.assertFalse(self.lists["esp-bedroom"].timers)
+        self.assertEqual(
+            self.runtime.pilot.counts, {"direct": 8, "fallback": 1, "failed": 0}
+        )
+
+    async def test_foreign_timer_and_disconnected_list(self):
+        self.manager.timers["browser"] = NS(
+            id="browser",
+            name="Timer",
+            device_id="device-kitchen",
+            seconds_left=40,
+            created_seconds=60,
+            is_active=True,
+        )
+        self.assertIsNone(await self.say("Cancel the timer"))
+        self.manager.cancel_timer.assert_not_called()
+        self.manager.timers.clear()
+        self.lists["esp-kitchen"]._entry_data.available = False
+        self.assertIsNone(await self.say("Set a two minute timer"))
+        self.assertFalse(self.lists["esp-kitchen"].timers)

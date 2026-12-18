@@ -1,0 +1,100 @@
+"""Bounded kitchen turn timings. Only the pending lookup uses conversation IDs."""
+
+import asyncio
+import time
+from collections import deque
+
+from homeassistant.components.conversation.chat_log import async_subscribe_chat_logs
+from homeassistant.core import callback
+
+from .native import current_chat_log
+
+
+def elapsed(start):
+    return round((time.monotonic() - start) * 1000, 2)
+
+
+class KitchenTelemetry:
+    def __init__(self):
+        self.rows = deque(maxlen=256)
+        self.pending = {}
+        self.unsubscribe = None
+        self.sequence = 0
+
+    def record(self, hass, route, intent, start, reason, dispatch=None):
+        self.sequence += 1
+        ms = elapsed(start)
+        row = {
+            "seq": self.sequence,
+            "timestamp": round(time.time() - ms / 1000, 3),
+            "route": route,
+            "intent": intent,
+            "reason": reason,
+            "ms": ms,
+        }
+        if dispatch is not None:
+            row["dispatch_ms"] = elapsed(dispatch)
+        self.rows.append(row)
+        if route == "fallback":
+            row["reply"] = "unobserved"
+            try:
+                log = current_chat_log()
+                if log is not None and log.conversation_id:
+                    self.watch(hass, log.conversation_id, start, row)
+            except Exception:  # noqa: BLE001 - optional observer must not break fallback
+                row["reply"] = "unobserved"
+        return row
+
+    def watch(self, hass, key, start, row):
+        if len(self.pending) >= self.rows.maxlen and key not in self.pending:
+            self.finish(next(iter(self.pending)), "expired")
+        if self.unsubscribe is None:
+            self.unsubscribe = async_subscribe_chat_logs(hass, self.on_content)
+        self.finish(key, "superseded")
+        timeout = asyncio.get_running_loop().call_later(30, self.finish, key, "expired")
+        self.pending[key] = (row, start, timeout)
+        row["reply"] = "pending"
+
+    @callback
+    def on_content(self, key, event, data):
+        if key not in self.pending or event != "content_added":
+            return
+        content = data.get("content") or {}
+        role = content.get("role")
+        row, start, _ = self.pending[key]
+        if role == "user":
+            self.finish(key, "superseded")
+        elif role == "assistant":
+            if calls := content.get("tool_calls"):
+                row.setdefault("first_tool_ms", elapsed(start))
+                row["tool_calls"] = row.get("tool_calls", 0) + len(calls)
+            elif content.get("content"):
+                row["reply_ms"] = elapsed(start)
+                self.finish(key, "observed")
+        elif role == "tool_result":
+            row["last_tool_result_ms"] = elapsed(start)
+
+    @callback
+    def finish(self, key, status):
+        if pending := self.pending.pop(key, None):
+            row, _, timeout = pending
+            timeout.cancel()
+            row["reply"] = status
+            if not self.pending:
+                # HA iterates the live subscriber list during chat callbacks.
+                asyncio.get_running_loop().call_soon(self.detach_if_idle)
+
+    @callback
+    def detach_if_idle(self):
+        if not self.pending and self.unsubscribe:
+            self.unsubscribe()
+            self.unsubscribe = None
+
+    @callback
+    def close(self):
+        for key in list(self.pending):
+            self.finish(key, "stopped")
+        self.detach_if_idle()
+
+    def recent(self, limit):
+        return [dict(row) for row in list(self.rows)[-limit:]]

@@ -1,0 +1,59 @@
+"""Read the kitchen pilot's bounded diagnostics through the HA admin socket."""
+
+import argparse
+from collections import Counter
+from datetime import UTC, datetime
+from statistics import median
+
+
+def report(data, after=0):
+    rows = [row for row in data["recent"] if row["seq"] > after]
+    counts = data["counts"]
+    yield f"Kitchen pilot enabled={data['enabled']} household_readings={data['household_readings']}"
+    yield "Since reload  " + "  ".join(f"{k}={v}" for k, v in counts.items())
+    if after > sum(counts.values()):
+        yield "The sequence has reset. Check the integration reload time."
+    if not rows:
+        yield "No matching turns."
+        return
+    if rows[0]["seq"] > after + 1:
+        yield f"Showing available turns from #{rows[0]['seq']}."
+    for route, field, label in (
+        ("direct", "ms", "Local answers and actions"),
+        ("direct", "dispatch_ms", "Action dispatch"),
+        ("fallback", "ms", "Local fallback decision"),
+        ("fallback", "reply_ms", "Observed fallback reply"),
+    ):
+        values = [r[field] for r in rows if r["route"] == route and field in r]
+        if values:
+            yield f"{label}  n={len(values)}  median={median(values):.2f} ms  max={max(values):.2f} ms"
+    reasons = Counter(r["reason"] for r in rows if r["route"] == "fallback")
+    if reasons:
+        yield "Fallbacks  " + "  ".join(f"{k}={v}" for k, v in reasons.most_common())
+    yield "Seq    UTC                  Route    Intent                  Reason              Local ms  Reply ms/status"
+    for row in rows:
+        when = datetime.fromtimestamp(row["timestamp"], UTC).strftime(
+            "%Y-%m-%d %H:%M:%S"
+        )
+        reply = row.get("reply_ms", row.get("reply", "-"))
+        yield (
+            f"{row['seq']:<6} {when}  {row['route']:<8} {row['intent']:<23} "
+            f"{row['reason']:<19} {row['ms']:>8.2f}  {reply}"
+        )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--after", type=int, default=0, help="Exclude sequence numbers up to this one"
+    )
+    args = parser.parse_args()
+    from ha_client import commands
+
+    data = commands({"type": "echo_experience/kitchen_nlu", "limit": 256})[0]
+    for line in report(data, args.after):
+        print(line)
+
+
+if __name__ == "__main__":
+    main()

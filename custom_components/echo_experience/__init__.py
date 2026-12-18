@@ -43,7 +43,7 @@ RINGING_TTL=3600
 _LOGGER=logging.getLogger(__name__)
 
 async def async_setup(hass, config):
-    for command in (ws_state, ws_subscribe, ws_action, ws_resolve):websocket_api.async_register_command(hass,command)
+    for command in (ws_state, ws_subscribe, ws_action, ws_resolve, ws_kitchen_nlu):websocket_api.async_register_command(hass,command)
     return True
 
 def integration_version(hass):
@@ -1081,6 +1081,17 @@ def ws_resolve(hass,connection,msg):
             raise ValueError('Access denied')
         connection.send_result(msg['id'],{'entity_id':route.entity,'area':route.area,'action':route.action,
             'matched_by':route.via,'override':route.override})
+    except ValueError as err:connection.send_error(msg['id'],'echo_error',str(err))
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required('type'):'echo_experience/kitchen_nlu',vol.Optional('limit',default=50):vol.All(int,vol.Range(min=1,max=256))})
+@callback
+def ws_kitchen_nlu(hass,connection,msg):
+    """Return the pilot's timing history only to an administrator."""
+    try:
+        runtime,profile=access(hass,connection,'echo_show_8',POLICY_READ)
+        if not runtime.pilot.owns(profile):raise ValueError('Kitchen profile unavailable')
+        connection.send_result(msg['id'],{**runtime.pilot.status(),'recent':runtime.pilot.telemetry.recent(msg['limit'])})
     except ValueError as err:connection.send_error(msg['id'],'echo_error',str(err))
 
 @websocket_api.websocket_command({vol.Required('type'):'echo_experience/state',vol.Required('device'):str,vol.Optional('forecast',default=False):bool})

@@ -7,6 +7,11 @@ set_kitchen_nlu:
       required: true
       selector:
         boolean:
+    household_readings:
+      name: Kitchen household readings
+      description: Allow the kitchen pilot to read its fixed kitchen and outdoor temperature, solar, grid, load and battery sensors even when hidden from Assist. User read permissions still apply. Defaults to off.
+      selector:
+        boolean:
 dismiss_timer:
   name: Dismiss timer
   description: Silence a ringing (finished) timer alarm on the Echo that owns the given voice device. Never touches other Echos.

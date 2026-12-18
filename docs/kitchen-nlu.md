@@ -1,17 +1,59 @@
 # Kitchen voice pilot
 
-Echo Home calls the existing lighting hold hook before preparing the LLM. Lighting holds still take priority. The pilot checks the device and the effective area of the registered satellite for the kitchen `echo_show_8` profile. This includes the kitchen Show after a relay handoff and its registered input when Echo Home is the fallback agent. A mention of the kitchen from another room does not enable the pilot.
+Echo Home checks the pilot before preparing the language model. The existing stop and lighting hold handlers have priority. Only the registered kitchen Show profile (`echo_show_8`) with an effective kitchen satellite area qualifies. This includes the Show after a relay handoff. Mentioning the kitchen from another room does not enable the pilot. Other rooms keep their usual routing.
 
-An administrator can enable the pilot in Developer Tools under Actions. Set `enabled` to false to disable it. The setting and counters reset on integration reload or Core restart. The service requires the lighting holds configuration and the Echo Home conversation fork with the pre-model hook.
+## Enable or stop the pilot
+
+After installation, restart Core. An administrator can run this action in Developer Tools. The service requires the configured lighting holds and the Echo Home conversation fork with its pre-model hook.
 
 ```yaml
 action: echo_experience.set_kitchen_nlu
 data:
   enabled: true
+  household_readings: false
 ```
 
-Try "What time is it?", "What is five miles in kilometres?" and "Are the kitchen lights on?". Temperature, house load and solar questions require available Assist-exposed readings in the expected units. "Why is the sky blue?" should reach the usual model. Both routes use the normal conversation log and speech path.
+Set `enabled` to false to stop local handling and pending timing observations. The settings, counters and history reset when the integration reloads or Core restarts. Toggling the pilot off and on keeps the counters and history in memory.
 
-"Turn on the kitchen lights" uses the existing room controller and its permissions. "Set a timer for five minutes" requires a connected timer owner and no existing or ringing timers. "How long is left on the timer?" requires one active timer. Leave edits, named timers, complex requests, other rooms and unsupported questions to the normal agent. The pilot only handles whole requests. If a write fails after dispatch starts, Echo Home reports that it could not confirm the action and does not retry it through the LLM.
+## Voice commands
 
-Check `kitchen_nlu` in the kitchen `echo_experience/state` response. It reports enabled state, direct, fallback and failed counts, and the last decision with intent and elapsed milliseconds. The time covers local handling only, including action dispatch where applicable. It excludes transcription, model time and speech. No transcript or sensor reading is stored in these counters. The separate shadow observer can still simulate routes but its predictions do not establish which handler answered.
+| Try saying | Local behaviour |
+| --- | --- |
+| "Set a timer for one minute and thirty seconds" | Starts one timer on the connected kitchen voice device, with a limit of 24 hours. |
+| "How long is left on the timer?" | Reports remaining time and whether the timer is paused. |
+| "Pause the timer" or "Resume my timer" | Checks the current state before changing it. |
+| "Add 30 seconds to the timer" or "Extend the timer by a minute" | Extends a running timer within the 24-hour limit. |
+| "Cancel the timer" | Cancels the single running or paused timer by ID. |
+| "What's the temperature in here?" | Reads the kitchen temperature. |
+| "How cold is it outside?" or "What does it feel like outside?" | Reads the outdoor or apparent temperature in Celsius. |
+| "How much power are we using?" or "How much solar are we generating?" | Reports current watts. Solar requires all four inputs. |
+| "Are we importing or exporting?" | Reports grid direction and watts. |
+| "How full is the home battery?" or "Is the battery charging?" | Reports percentage or power flow. The pilot describes up to 100 W in either direction as idle. |
+| "What time is it?", "What is five miles in kilometres?" or "Are the kitchen lights on?" | Uses the existing local answers. |
+| "Turn on the kitchen lights" | Uses the existing room controller and permission checks. |
+| "Why is the sky blue?" | Continues to the usual language model. |
+
+Timer starts require an empty timer list. Status and edits require one timer owned by the requesting voice device. Named requests, multiple timers, ringing alarms, invalid durations and unsupported commands stay with the existing handlers or Echo Home. The pilot never retries a dispatched action through the model. It reports uncertainty if it cannot confirm a write.
+
+## Household access
+
+By default, readings require Assist exposure. The kitchen temperature then comes from `climate.kitchen`. Set `household_readings` to true only to allow kitchen voice answers from these sensors even when they are hidden from Assist. Omitting the field turns this extra access off.
+
+- `sensor.kitchen_current_temperature`, `sensor.met_office_weoley_castle_temperature` and `sensor.accuweather_home_realfeel_temperature`
+- `sensor.alphaess_house_load_local`, `sensor.alphaess_power_grid`, `sensor.alphaess_power_battery` and `sensor.alphaess_soc_battery`
+- `sensor.alphaess_pv1_power` through `sensor.alphaess_pv4_power`
+
+This option gives the pilot read access only. Global Assist exposure stays unchanged. Home Assistant user permissions still apply when the request carries a user ID. Anyone able to ask the kitchen speaker may hear the answer. Normal conversation history can contain spoken answers. Missing, invalid or incorrectly measured readings cause fallback. The grid sensor uses positive values for import and the battery sensor uses negative values for charging.
+
+## Live timings
+
+From the checkout, use the existing local Home Assistant client credentials with administrator access. Run `python kitchen_nlu_report.py` for the latest snapshot or `python kitchen_nlu_report.py --after 10` to exclude turns through sequence 10 in the current run. The counts cover the whole run. Medians and maxima use only the selected rows with observed values.
+
+The admin WebSocket command `{"type":"echo_experience/kitchen_nlu","limit":50}` returns settings, counts and recent rows in chronological order. The default is 50 and the maximum is 256. The ordinary kitchen `echo_experience/state` response keeps its short `kitchen_nlu` status. Only turns reaching the enabled pilot count. Shadow predictions, stops and holds handled earlier are excluded.
+
+- `seq` counts turns since load. `timestamp` is the approximate start in Unix seconds. `route`, `intent` and `reason` distinguish direct answers and actions, fallback decisions and unconfirmed writes.
+- `ms` measures local handling from pilot entry. For actions it includes `dispatch_ms`, the time spent executing and checking the write.
+- On fallback, `reply_ms` measures from the same start until an assistant answer appears in the conversation log. It includes the local decision. `first_tool_ms` and `last_tool_result_ms` are offsets from that start. With multiple calls, the interval may include additional model work. `tool_calls` counts requested tools.
+- A fallback may be pending, observed, superseded by a new turn, stopped, expired after 30 seconds, or unobserved when the chat log is unavailable. A missing timing does not establish that the model failed.
+
+These timings exclude speech recognition, synthesis and audio playback. The in-memory rows contain no transcripts, names, sensor values or device or conversation IDs. A temporary conversation ID links pending replies and is discarded when observation ends.
