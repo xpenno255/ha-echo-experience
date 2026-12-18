@@ -142,6 +142,30 @@ class LightingTest(IsolatedAsyncioTestCase):
                 self.assertEqual(self.triggers, [{'entity_id': light, 'action': 'off'},
                                                  {'entity_id': light, 'action': 'on', 'brightness_pct': 40}])
 
+    async def test_bedroom_redundant_quotes_reach_controller_once(self):
+        await self.ask('"on"', 'Alexa, turn on bedroom lights.', 'bed', room='"bedroom"')
+        self.assertEqual(self.triggers, [{'entity_id': 'light.bedroom', 'action': 'on'}])
+        await self.ask('on', 'Set the bedroom lights to 40%', 'desk', room='"bedroom"', brightness_pct='"40"')
+        self.assertEqual(self.triggers[-1], {'entity_id': 'light.bedroom', 'action': 'on', 'brightness_pct': 40})
+        await self.ask('"off"', 'Turn off the lights', 'bed')
+        self.assertEqual(self.triggers[-1], {'entity_id': 'light.bedroom', 'action': 'off'})
+        self.assertEqual(len(self.triggers), 3)
+
+    async def test_redundant_quotes_do_not_bypass_validation(self):
+        for action, args in [
+            ('"on', {}), ('on"', {}), ('""on""', {}), ('"toggle"', {}), ('" on "', {}),
+            ('"on"', {'room': '"unknown"'}), ('"on"', {'room': '"bedroom" or "study"'}),
+            ('"on"', {'room': '"study"'}), ('"on"', {'brightness_pct': '"101"'}),
+            ('"on"', {'brightness_pct': '"40%"'}), ('"on"', {'brightness_pct': '"4_0"'}),
+            ('"on"', {'extra': '"bedroom"'}),
+        ]:
+            with self.subTest(action=action, args=args):
+                await self.ask(action, 'Turn on bedroom lights', 'bed', error=True, **args)
+        await self.ask('"on"', 'Are the bedroom lights on?', 'bed', room='"bedroom"', error=True)
+        self.exposed.return_value = False
+        await self.ask('"on"', 'Turn on bedroom lights', 'bed', room='"bedroom"', error=True)
+        self.assertFalse(self.calls or self.triggers)
+
     async def test_bedroom_uses_mode_and_preserves_reading_until_off(self):
         mode = self.states['input_select.bedroom_lights_mode']
         mode.state = 'reading'

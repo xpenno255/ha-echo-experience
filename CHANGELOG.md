@@ -1,5 +1,10 @@
 # Changes
 
+## 0.19.4 - Accept an extra pair of quotes in lighting commands
+
+- Fix intermittent “The action failed” replies when the model wraps a light action, room ID or brightness percentage in extra double quotes. The usual room, exposure and spoken request checks still apply.
+- Restart Home Assistant Core after installation. No changes to room profiles, automations or prompts are needed.
+
 ## 0.19.3 - Recognise stop with the Alexa wake word
 
 - Handle “Alexa, stop” and “Alexa, stop the music” when the Dot includes the wake word in its transcript. A ringing alarm still takes priority for a plain stop. Explicit music commands still target the selected room speaker.

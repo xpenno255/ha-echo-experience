@@ -963,6 +963,13 @@ class ActionTool(llm.Tool):
         # Models send null for an optional argument they mean to leave out (the agent's schema marks optional
         # fields nullable). voluptuous rejects None for str/int/bool, so drop it as if omitted.
         if isinstance(args,dict):args={k:v for k,v in args.items() if v is not None}
+        if self.name=='echo_lights' and isinstance(args,dict):
+            # Some model calls include literal double quotes inside the JSON strings.
+            # Unwrap one simple token only, then apply the original schema and target checks.
+            for key,pattern in (('action',r'"(?:on|off)"'),('room',r'"[a-z0-9_]+"'),('brightness_pct',r'"[0-9]{1,3}"')):
+                value=args.get(key)
+                if isinstance(value,str) and re.fullmatch(pattern,value):
+                    args[key]=value[1:-1]
         try:args=self.parameters(args)
         except vol.Invalid as err:return {'error':'Invalid arguments: '+str(err),'retryable':False},True
         try:return await self.runtime.execute(self.profile,self.name.removeprefix('echo_'),args,llm_context.context,origin=getattr(llm_context,'device_id',None)),False
