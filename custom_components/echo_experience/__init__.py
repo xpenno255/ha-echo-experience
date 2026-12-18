@@ -34,6 +34,7 @@ from .areas import AreaRouter
 from .core import room_config, lighting_rules
 from . import assist, lighting, power
 from .light_holds import LightHolds
+from .kitchen_nlu import KitchenPilot
 
 DOMAIN='echo_experience'
 EVENT='echo_experience_update'
@@ -62,6 +63,7 @@ async def async_setup_entry(hass, entry):
     if config.get('lighting_holds'):
         runtime.holds=LightHolds(runtime,config['lighting_holds'])
         await runtime.holds.start(entry)
+        runtime.pilot.register(entry)
     hass.data[DOMAIN]=runtime
     version=await hass.async_add_executor_job(integration_version,hass)
     # The card, its resource, the dashboard and the stop route ship with the integration. A failure in one is a
@@ -140,6 +142,7 @@ class Experience:
         self.forecasts={}
         self.locks={}
         self.holds=None
+        self.pilot=KitchenPilot(self)
         self.lighting_rules=lighting_rules(config)
         self.assist_areas=set(config.get('assist_areas', []))
         self.televisions=config.get('televisions',{})
@@ -242,6 +245,7 @@ class Experience:
 
     def snapshot(self,p):
         return {'profile':p,'hold_rooms':{k:v['light'] for k,v in self.holds.rooms.items()} if self.holds else {},'timers':self.timers(p),'ringing':self.ringing_timers(p),'result':self.results.get(p['id']),
+                **({'kitchen_nlu':self.pilot.status()} if self.pilot.owns(p) else {}),
                 'music_player':self.music_players.get(p['id'],p['music_player']),
                 'forecast':self.forecasts.get(p['weather']),'runtime':self.runtime_info(p)}
 
@@ -700,12 +704,14 @@ class Experience:
             raise ValueError('Assist routing is not enabled for this room')
         return assist.resolve(self,area,text,async_should_expose,**kwargs)
 
-    async def assist_power(self,p,args,context,origin):
-        text=user_said()
+    async def assist_power(self,p,args,context,origin,*,pilot_route=None,utterance=None):
+        text=user_said() if utterance is None else utterance
         brightness=args.get('brightness_pct')
         def resolve():
             return self.assist_route(p,origin,text,brightness=brightness,requested=args.get('room'))
         route=resolve()
+        if pilot_route is not None and route!=pilot_route:
+            raise ValueError('Device changed, please try again')
         rule=self.lighting_rules[route.area] if route.override else None
         def check_route():
             if resolve()!=route:raise ValueError('Device changed, please try again')

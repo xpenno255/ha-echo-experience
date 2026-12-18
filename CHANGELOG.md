@@ -1,5 +1,11 @@
 # Changes
 
+## 0.20.0 - Kitchen voice pilot with LLM fallback
+
+- Kitchen Echo Home requests can now use a local handler for the time, conversions, exposed readings, kitchen lights and simple timers. Other requests continue to the usual conversation agent. An attempted action is never resubmitted to the model.
+- Restart Core after installation. The pilot starts off. An administrator can run `echo_experience.set_kitchen_nlu` with `enabled` set to true to try it, or false to stop it. A Core restart or Echo Experience reload also stops the pilot.
+- Uses the existing Echo Home lighting hold hook and requires the configured kitchen Show profile and lighting holds. See `docs/kitchen-nlu.md` for examples and diagnostics.
+
 ## 0.19.4 - Accept an extra pair of quotes in lighting commands
 
 - Fix intermittent “The action failed” replies when the model wraps a light action, room ID or brightness percentage in extra double quotes. The usual room, exposure and spoken request checks still apply.

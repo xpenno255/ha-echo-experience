@@ -677,6 +677,7 @@ class SetupTest(unittest.IsolatedAsyncioTestCase):
    patch.object(module.DuckingManager,'async_start',AsyncMock()),
    patch.object(module.llm,'async_register_api',lambda hass,api:(lambda:None)),
    patch.object(module,'async_register_admin_service',lambda hass,d,n,h,**k:self.admin.__setitem__(n,h)),
+   patch('custom_components.echo_experience.kitchen_nlu.async_register_admin_service',lambda hass,d,n,h,**k:self.admin.__setitem__(n,h)),
    patch.object(module.ir,'async_create_issue',lambda hass,domain,key,**kw:self.issues.__setitem__(key,kw)),
    patch.object(module.ir,'async_delete_issue',lambda hass,domain,key:self.issues.pop(key,None)),
   ]
@@ -696,6 +697,8 @@ class SetupTest(unittest.IsolatedAsyncioTestCase):
   self.assertEqual(self.calls,{'static':True,'resource':version,'dashboard':(version,False),'route':True,'hold':True,'journal':True})
   self.assertIn('reload',self.admin,'reload is registered through the admin-only helper');self.assertNotIn('reload',self.services)
   self.assertIn('dismiss_timer',self.services)
+  self.assertIn('set_kitchen_nlu',self.admin)
+  self.assertNotIn('set_kitchen_nlu',self.services)
   await self.admin['reload'](NS(data={}))
   self.hass.config_entries.async_reload.assert_awaited_once_with('e1')
   self.assertEqual(self.issues,{})

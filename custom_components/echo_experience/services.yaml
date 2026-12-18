@@ -1,3 +1,12 @@
+set_kitchen_nlu:
+  name: Set kitchen NLU pilot
+  description: Enable or disable local voice handling on the kitchen Echo until the next integration reload or Core restart.
+  fields:
+    enabled:
+      name: Enabled
+      required: true
+      selector:
+        boolean:
 dismiss_timer:
   name: Dismiss timer
   description: Silence a ringing (finished) timer alarm on the Echo that owns the given voice device. Never touches other Echos.

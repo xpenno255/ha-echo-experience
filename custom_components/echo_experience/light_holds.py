@@ -450,6 +450,14 @@ class LightHolds:
                     await self.save(room, None)
 
     async def voice(self, user_input):
+        """Echo Home's pre-model hook. Existing lighting holds have priority."""
+        answer = await self._hold_voice(user_input)
+        pilot = getattr(self.runtime, "pilot", None)
+        if answer is None and pilot and pilot.enabled:
+            return await pilot.respond(user_input)
+        return answer
+
+    async def _hold_voice(self, user_input):
         runtime = self.runtime
         origin = user_input.device_id
         if not origin:
