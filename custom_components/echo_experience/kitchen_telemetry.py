@@ -1,8 +1,10 @@
-"""Bounded kitchen turn timings. Only the pending lookup uses conversation IDs."""
+"""Bounded room turn timings. Only the pending lookup uses conversation IDs."""
 
 import asyncio
 import time
 from collections import deque
+from contextlib import contextmanager
+from copy import deepcopy
 
 from homeassistant.components.conversation.chat_log import async_subscribe_chat_logs
 from homeassistant.core import callback
@@ -12,6 +14,44 @@ from .native import current_chat_log
 
 def elapsed(start):
     return round((time.monotonic() - start) * 1000, 2)
+
+
+class MusicTiming:
+    """One invocation, with fixed stage labels and no tool inputs or outputs."""
+
+    def __init__(self):
+        self.fields = {}
+
+    @contextmanager
+    def stage(self, name):
+        start = time.monotonic()
+        try:
+            yield
+        finally:
+            key = name + "_ms"
+            self.fields[key] = round(self.fields.get(key, 0) + elapsed(start), 2)
+            count = name + "_calls"
+            self.fields[count] = self.fields.get(count, 0) + 1
+
+
+@contextmanager
+def music_timing(pilot):
+    timing = MusicTiming()
+    log = current_chat_log() if pilot and pilot.telemetry.pending else None
+    key = getattr(log, "conversation_id", None)
+    pending = pilot.telemetry.pending.get(key) if key else None
+    try:
+        with timing.stage("total"):
+            yield timing
+    except BaseException:
+        timing.fields["interrupted"] = True
+        raise
+    finally:
+        # Another turn may have reused this conversation while awaiting playback.
+        if pending and pilot.telemetry.pending.get(key) is pending:
+            calls = pending[0].setdefault("music", [])
+            if len(calls) < 8:
+                calls.append(dict(timing.fields))
 
 
 class KitchenTelemetry:
@@ -122,4 +162,4 @@ class KitchenTelemetry:
         self.detach_if_idle()
 
     def recent(self, limit):
-        return [dict(row) for row in list(self.rows)[-limit:]]
+        return deepcopy(list(self.rows)[-limit:])

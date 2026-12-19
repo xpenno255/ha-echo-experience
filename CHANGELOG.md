@@ -1,5 +1,11 @@
 # Changes
 
+## 0.23.0 - Local arithmetic and music timings
+
+- Ask Echo Home for addition, subtraction, multiplication, division or a percentage of a number in any room with local NLU enabled. Decimal and negative numbers work too. Longer expressions, unsupported requests and division by zero continue to the conversation agent.
+- The administrator's room report now shows individual music tool timings, including library searches, provider searches, catalog and advisor calls, shuffle and playback requests. It records no titles, search text or speaker identifiers.
+- Restart Core after installing. Existing all-room NLU and kitchen sensor settings carry over. No changes to music playback settings are required.
+
 ## 0.22.0 - Local voice handling and LLM fallback across Echo rooms
 
 - Echo Home can answer directly in all configured Echo rooms. Unsupported or uncertain requests continue to the language model in the same turn. An attempted action is never retried through the model.

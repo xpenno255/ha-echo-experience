@@ -35,6 +35,7 @@ from .core import room_config, lighting_rules
 from . import assist, lighting, power
 from .light_holds import LightHolds
 from .kitchen_nlu import RoomPilot, setup_rooms
+from .kitchen_telemetry import music_timing
 
 DOMAIN='echo_experience'
 EVENT='echo_experience_update'
@@ -540,6 +541,10 @@ class Experience:
                 raise ValueError('This speaker is grouped with another room')
 
     async def music(self,p,args,context=None):
+        with music_timing(self.pilot_for(p)) as timing:
+            return await self._music(p,args,context,timing)
+
+    async def _music(self,p,args,context,timing):
         self.check_room_speakers(p)
         spoken=user_said() if args.get('action','play') in ('play','search','shuffle') else ''
         args=playlist_args(args,spoken)
@@ -571,8 +576,9 @@ class Experience:
             kind=args.get('media_type')
             entry=p.get('music_assistant_entry')
             async def search(fields):
-                return await self.hass.services.async_call('music_assistant','search',
-                    {'config_entry_id':entry,**fields},blocking=True,return_response=True,context=context)
+                with timing.stage('library_search' if fields.get('library_only') else 'provider_search'):
+                    return await self.hass.services.async_call('music_assistant','search',
+                        {'config_entry_id':entry,**fields},blocking=True,return_response=True,context=context)
             async def saved_station():
                 # A station saved in the library, by its exact name. Failing to look is never fatal: the request
                 # then goes on exactly as it would have without this.
@@ -584,7 +590,7 @@ class Experience:
                     return None
             if kind in ('track','artist','album','playlist') or not kind:
                 if not entry:raise ValueError('Music Assistant is not configured for this Echo')
-                backend=MusicBackend(self.hass,entry,p.get('music_resolver_agent'),context,self.music_catalog_cache)
+                backend=MusicBackend(self.hass,entry,p.get('music_resolver_agent'),context,self.music_catalog_cache,timing)
                 async with asyncio.timeout(25):
                     if kind=='playlist':
                         resolution=await resolve_playlist(search,query)
@@ -611,6 +617,7 @@ class Experience:
                 # The saved station plays at once; a name Music Assistant has to look up online (TuneIn) can take
                 # long enough for the voice turn to time out while the music starts anyway.
                 station=await saved_station()
+                timing.fields['saved_radio']=bool(station)
                 if station:
                     resolution={'status':'matched','match':station,'media_type':'radio'}
                     data={'entity_id':player,'media_id':station['uri'],'enqueue':'replace','media_type':'radio'}
@@ -618,7 +625,9 @@ class Experience:
             self.check_room_speakers(p)
             # Every play sets the queue's shuffle explicitly so an earlier shuffle never scrambles an album:
             # artists shuffle unless told otherwise, everything else plays in order.
-            if kind not in ('radio','podcast'):await self.set_shuffle(player,args.get('shuffle',kind=='artist'),context)
+            if kind not in ('radio','podcast'):
+                with timing.stage('shuffle'):
+                    await self.set_shuffle(player,args.get('shuffle',kind=='artist'),context)
         elif action=='volume':
             data={'entity_id':player,'volume_level':float(args['volume'])/100}
             if not 0<=data['volume_level']<=1:raise ValueError('Volume must be between 0 and 100')
@@ -635,10 +644,12 @@ class Experience:
             if action in ('pause','stop') and self.stop_route:self.stop_route.release(p['id'])
             domain,data='media_player',{'entity_id':target}
         self.check_room_speakers(p)
-        await self.hass.services.async_call(domain,service,data,blocking=True,context=context)
+        with timing.stage('play_media' if action=='play' else 'control'):
+            await self.hass.services.async_call(domain,service,data,blocking=True,context=context)
         if (p.get('screenless') or p.get('area_id')) and self.profile(p['id'])!=p:raise ValueError('Room changed during playback')
         self.music_players[p['id']]=player
-        await self.publish(p,'music',{'player':player})
+        with timing.stage('publish'):
+            await self.publish(p,'music',{'player':player})
         state=self.hass.states.get(target)
         result={'match':resolution.get('match') if resolution else None,'status':'request_accepted','player':target,'state':state.state,'title':state.attributes.get('media_title'),'note':'The request was accepted; report playback as started only if state is playing.'}
         if action=='play':result['shuffle']=state.attributes.get('shuffle')

@@ -19,6 +19,9 @@ Both options default to off on first installation and persist across restarts. S
 
 | Try saying | Local behaviour |
 | --- | --- |
+| "What's five plus six?" or "Subtract four from ten" | Adds or subtracts in the requesting room. |
+| "What's 7 times 8?" or "Divide 15 by 4" | Multiplies or divides two numbers. |
+| "What is 12.5 percent of 240?" | Answers 30. |
 | "Set a timer for one minute and thirty seconds" | Starts one timer on the requesting voice device, with a limit of 24 hours. |
 | "How long is left on the timer?" | Reports remaining time and whether the timer is paused. |
 | "Pause the timer" or "Resume my timer" | Checks the current state before changing it. |
@@ -36,6 +39,8 @@ Both options default to off on first installation and persist across restarts. S
 | "What time is it?", "What is five miles in kilometres?" or "Are the kitchen lights on?" | Uses the existing local answers. |
 | "Turn on the lights" or name the current room | Uses the local room controller and permission checks. Cross-room commands continue to Echo Home. |
 | "Why is the sky blue?" | Continues to the usual language model. |
+
+Local arithmetic accepts a single operation on unitless numbers. Use figures with up to 12 integer digits or English number words through 999, with up to six decimal places. Rounded results start with "About". Multi-step expressions, division by zero and values outside the supported range continue to Echo Home.
 
 For two minutes after a single finish, the Show remembers the device and duration in memory. A screenless Dot uses its own timer list and requires a single recent finish since enabling NLU. A Dot must report its alarm off for local timer handling. Dismiss the alarm first. A new timer, cancellation or disabling the pilot clears that context. A follow-up requires the same device with no other timer running or ringing. Model calls still need a spoken duration for a new timer.
 
@@ -65,3 +70,13 @@ The admin WebSocket command `{"type":"echo_experience/kitchen_nlu","limit":50}` 
 - A fallback may be pending, observed, superseded by a new turn, stopped, expired after 30 seconds, or unobserved when the chat log is unavailable. A missing timing does not establish that the model failed.
 
 These timings exclude speech recognition, synthesis and audio playback. The in-memory rows contain no transcripts, names, sensor values or device or conversation IDs. A temporary conversation ID links pending replies and is discarded when observation ends.
+
+### Music tool timings
+
+The report lists up to eight completed or interrupted music calls per observed fallback. Each call has a wall-clock `total_ms`. Stage fields ending in `_ms` accumulate time across attempts, with `_calls` giving the count. Parallel searches can overlap. Use the total for elapsed time.
+
+- `library_search` measures library-only searches. `provider_search` measures searches that also allow providers. `saved_radio` indicates whether an explicit radio request matched a saved station.
+- `catalog` and `advisor` measure uncached catalog fetches and name advice. `catalog_hits` counts cache hits.
+- `shuffle` includes checking the queue before a play. `play_media` covers the blocking Music Assistant service call. `control` tracks transport calls and `publish` measures the display update following those calls.
+
+Speaker startup can continue after Music Assistant returns. Check the native player's state history for later transitions. These timings cannot measure when audio reaches the listener.

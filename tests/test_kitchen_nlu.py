@@ -122,6 +122,60 @@ class PilotTests(IsolatedAsyncioTestCase):
         self.assertIsNone(await self.say("Are the lights on?", user="user"))
         self.r.assist_power.assert_not_awaited()
 
+    async def test_arithmetic_in_the_hook(self):
+        for phrase, expected in (
+            ("Alexa, what's five plus six?", "11."),
+            ("What's one hundred and twenty-three minus 43?", "80."),
+            ("Can you add twelve and twenty one please?", "33."),
+            ("Subtract five from three", "-2."),
+            ("How much is negative three times minus four?", "12."),
+            ("What does 10 multiplied by eight equal?", "80."),
+            ("Divide 7 by 2", "3.5."),
+            ("Calculate 0.1+0.2", "0.3."),
+            (".5 plus .5", "1."),
+            ("multiply zero point five by 6", "3."),
+            ("What's 7x8?", "56."),
+            ("What's 50-12?", "38."),
+            ("2 \u00d7 8", "16."),
+            ("Calculate 7 / 3", "About 2.333333."),
+            ("Three divided by eight", "0.375."),
+            ("What is 12.5% of 240?", "30."),
+            ("What's twenty-five per cent of eighty?", "20."),
+            ("Ten percent of 150", "15."),
+            ("What is -6 plus 6?", "0."),
+        ):
+            self.assertEqual(await self.say(phrase), expected, phrase)
+            self.assertEqual(self.pilot.last["intent"], "arithmetic")
+        self.assertNotIn("2.333333", str(self.pilot.telemetry.recent(100)))
+        self.r.execute.assert_not_awaited()
+        self.r.assist_power.assert_not_awaited()
+
+    async def test_ambiguous_and_unsupported_calculations_defer(self):
+        for phrase in (
+            "1 / 0",
+            "divide one by zero",
+            "0 divided by 0",
+            "12/04",
+            "15-20",
+            "calculate twenty-five",
+            "what is five plus seven times two",
+            "what's two plus three degrees",
+            "what is 5 percent of the battery",
+            "add five minutes to twenty",
+            "add 3 and 4 and turn on the lights",
+            "five plus",
+            "calculate 1e12 + 1",
+            "calculate 1000000000000 + 1",
+            "0.000001 divided by 1000",
+            "calculate 1**2",
+            "calculate (1+2)",
+            "one two plus three",
+            "what's 1 + 1 tomorrow",
+        ):
+            self.assertIsNone(await self.say(phrase), phrase)
+            self.assertEqual(self.pilot.last["route"], "fallback")
+        self.r.execute.assert_not_awaited()
+
     async def test_conversion_and_fallback(self):
         self.assertIn("8.0467", await self.say("What is five miles in kilometres?"))
         self.assertIn("68", await self.say("Convert 20 degrees Celsius to Fahrenheit"))
@@ -823,6 +877,78 @@ class RoomTests(ListBase):
         self.assertEqual(result["recent"][0]["intent"], "room.identify")
         self.assertIn("Bedroom pilot", next(report(result)))
         self.assertFalse(self.r.pilot.telemetry.recent(5))
+
+    async def test_arithmetic_has_room_and_permission_checks(self):
+        for area in ("study", "living_room", "studio", "bedroom"):
+            self.assertEqual(await self.say("What's six times seven?", area), "42.")
+        self.assertIsNone(await self.say("What's six times seven?", "spare"))
+        self.hass.auth = NS(async_get_user=AsyncMock(return_value=None))
+        self.assertIsNone(await self.say("What's six times seven?", user="denied"))
+        self.assertEqual(
+            self.r.pilots["bedroom"].telemetry.recent(1)[0]["reason"], "permission"
+        )
+
+    async def test_music_stages_on_the_correct_fallback_only(self):
+        p = self.dots["bedroom"]
+        player = "media_player.private"
+        p.update(
+            music_assistant_entry="private",
+            music_player=player,
+            speakers=[dict(entity_id=player, name="private")],
+            native_players=[],
+        )
+        self.states[player] = NS(state="idle", attributes={})
+        self.hass.services.async_call = AsyncMock(
+            side_effect=[
+                {},
+                {"radio": [{"name": "Private", "uri": "library://radio/private"}]},
+                None,
+            ]
+        )
+        log = chat_log.ChatLog(hass=self.hass, conversation_id="private")
+        pilot = self.r.pilots["bedroom"]
+        token = chat_log.current_chat_log.set(log)
+        try:
+            await self.say("play some music")
+            args = dict(action="play", media_type="radio", query="Private radio")
+            result = await self.r.music(p, args)
+            self.assertEqual(result["status"], "request_accepted")
+            self.hass.services.async_call.side_effect = TimeoutError
+            for _ in range(9):
+                with self.assertRaises(TimeoutError):
+                    await self.r.music(p, dict(action="pause"))
+        finally:
+            chat_log.current_chat_log.reset(token)
+            pilot.disable()
+        data = {**pilot.status(), "recent": pilot.telemetry.recent(1)}
+        calls = data["recent"][0]["music"]
+        self.assertEqual(len(calls), 8)
+        self.assertTrue(calls[0]["saved_radio"])
+        self.assertEqual(calls[0]["library_search_calls"], 2)
+        self.assertEqual(calls[0]["play_media_calls"], 1)
+        self.assertNotIn("shuffle_ms", calls[0])
+        self.assertIn("publish_ms", calls[0])
+        self.assertGreaterEqual(calls[0]["total_ms"], calls[0]["play_media_ms"])
+        self.assertTrue(calls[1]["interrupted"])
+        self.assertIn("control_ms", calls[1])
+        self.assertNotIn("private", str(data).lower())
+        self.assertIn("play_media_ms", "\n".join(report(data)))
+        self.assertFalse(self.r.pilot.telemetry.recent(1))
+
+    async def test_music_timing_cannot_follow_a_reused_conversation(self):
+        from custom_components.echo_experience.kitchen_telemetry import music_timing
+
+        pilot = self.r.pilots["bedroom"]
+        log = chat_log.ChatLog(hass=self.hass, conversation_id="same")
+        token = chat_log.current_chat_log.set(log)
+        try:
+            await self.say("play some music")
+            with music_timing(pilot):
+                await self.say("why is the sky blue")
+            self.assertTrue(all("music" not in r for r in pilot.telemetry.recent(2)))
+        finally:
+            chat_log.current_chat_log.reset(token)
+            pilot.disable()
 
     async def test_dot_timer_alarm_owner_and_single_repeat(self):
         self.assertIn("2 minutes", await self.say("Set a two minute timer"))

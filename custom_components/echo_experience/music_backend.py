@@ -3,14 +3,16 @@ import asyncio
 import json
 import logging
 import time
+from contextlib import nullcontext
 
 _LOGGER = logging.getLogger(__name__)
 
 
 class MusicBackend:
-    def __init__(self, hass, entry_id, agent_id, context, cache):
+    def __init__(self, hass, entry_id, agent_id, context, cache, timing=None):
         self.hass, self.entry_id, self.agent_id = hass, entry_id, agent_id
         self.context, self.cache = context, cache
+        self.timing = timing
 
     async def catalog(self, kind, artist_uri=None):
         cache_key = (self.entry_id, kind, artist_uri)
@@ -18,7 +20,14 @@ class MusicBackend:
             cache_key += (getattr(self.context, 'user_id', None),)
         cached = self.cache.get(cache_key)
         if cached and time.monotonic() - cached[0] < 300:
+            if self.timing:
+                fields = self.timing.fields
+                fields['catalog_hits'] = fields.get('catalog_hits', 0) + 1
             return cached[1]
+        with self.timing.stage('catalog') if self.timing else nullcontext():
+            return await self._fetch(kind, artist_uri, cache_key)
+
+    async def _fetch(self, kind, artist_uri, cache_key):
         try:
             async with asyncio.timeout(4):
                 from homeassistant.components.music_assistant.helpers import get_music_assistant_client
@@ -46,6 +55,10 @@ class MusicBackend:
     async def advise(self, payload):
         if not self.agent_id:
             return ''
+        with self.timing.stage('advisor') if self.timing else nullcontext():
+            return await self._advise(payload)
+
+    async def _advise(self, payload):
         try:
             result = await self.hass.services.async_call('conversation', 'process', {
                 'agent_id': self.agent_id, 'text': json.dumps(payload, ensure_ascii=False),

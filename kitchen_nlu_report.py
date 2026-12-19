@@ -45,6 +45,8 @@ def report(data, after=0):
             f"{row['seq']:<6} {when}  {row['route']:<8} {row['intent']:<23} "
             f"{row['reason']:<19} {row['ms']:>8.2f}  {reply}"
         )
+        for music in row.get("music", []):
+            yield "    Music  " + "  ".join(f"{k}={v}" for k, v in music.items())
 
 
 def main():

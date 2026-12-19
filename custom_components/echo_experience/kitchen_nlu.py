@@ -15,7 +15,7 @@ from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt
 
-from . import core, power
+from . import arithmetic, core, power
 from .kitchen_telemetry import KitchenTelemetry
 
 _LOGGER = logging.getLogger(__name__)
@@ -175,7 +175,7 @@ def recognize(text, room="kitchen"):
     """Only complete, unambiguous utterances from the shadow grammar."""
     if not text or len(text) > 180:
         return None
-    words = " ".join(text.casefold().replace("\u2019", "'").strip(" .!?").split())
+    words = " ".join(text.casefold().replace("\u2019", "'").rstrip(" .!?").split())
     words = re.sub(
         r"^(?:alexa[, ]+)?(?:(?:could|can|would) you )?(?:please )?", "", words
     )
@@ -207,6 +207,8 @@ def recognize(text, room="kitchen"):
     for kind, pattern in HOUSEHOLD.items():
         if re.fullmatch(pattern, words):
             return kind, None
+    if result := arithmetic.answer(words):
+        return "arithmetic", result
     if m := MEASURE.fullmatch(words):
         value, source, target = m.groups()
         return "unit.convert", core.convert(amount(value), source, target, said=text)
@@ -686,6 +688,8 @@ class RoomPilot:
             return dt.now().strftime("It's %I:%M %p.").replace("It's 0", "It's ")
         if kind == "room.identify":
             return f"You're in the {self.room}."
+        if kind == "arithmetic":
+            return value
         if kind == "unit.convert":
             note = value.get("note", "").removesuffix(" Say which one in the answer.")
             return (value["equation"] + ". " + note).strip()
