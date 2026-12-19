@@ -1,4 +1,4 @@
-"""Opt-in kitchen handling at Echo Home's existing pre-model hook."""
+"""Room-scoped local handling at Echo Home's existing pre-model hook."""
 
 import asyncio
 import logging
@@ -10,7 +10,9 @@ from datetime import timedelta
 import voluptuous as vol
 from homeassistant.auth.permissions.const import POLICY_CONTROL, POLICY_READ
 from homeassistant.components.homeassistant.exposed_entities import async_should_expose
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.service import async_register_admin_service
+from homeassistant.helpers.storage import Store
 from homeassistant.util import dt
 
 from . import core, power
@@ -19,7 +21,6 @@ from .kitchen_telemetry import KitchenTelemetry
 _LOGGER = logging.getLogger(__name__)
 DOMAIN = "echo_experience"
 SERVICE = "set_kitchen_nlu"
-LIGHT = r"(?:kitchen lights|lights(?: here| in here| in the kitchen)?)"
 UNITS = "|".join(
     re.escape(u)
     for u in sorted(
@@ -170,7 +171,7 @@ def amount(text):
     return tokens[0]
 
 
-def recognize(text):
+def recognize(text, room="kitchen"):
     """Only complete, unambiguous utterances from the shadow grammar."""
     if not text or len(text) > 180:
         return None
@@ -183,18 +184,23 @@ def recognize(text):
         return "clock", None
     if words in ("what room am i in", "which room am i in"):
         return "room.identify", None
-    if re.fullmatch(rf"are (?:the )?{LIGHT} (?:on|off)", words):
+    local = re.escape(room)
+    light = rf"(?:{local} lights|lights(?: here| in here| in this room| in (?:the )?{local})?)"
+    if re.fullmatch(rf"are (?:the )?{light} (?:on|off)", words):
         return "device.status", None
     for focus, pattern in WEATHER.items():
         if m := re.fullmatch(rf"{pattern}(?: (?:for )?(today|tomorrow))?", words):
             return "weather." + focus, m[1] or "today"
     if m := re.fullmatch(
-        rf"{WHAT}(?:current )?({ROOMS}) temperature|(?:{WHAT}(?:current )?temperature|how (?:warm|hot|cold) is it) in (?:the )?({ROOMS})",
+        rf"{WHAT}(?:current )?(kitchen|{ROOMS}) temperature|(?:{WHAT}(?:current )?temperature|how (?:warm|hot|cold) is it) in (?:the )?(kitchen|{ROOMS})",
         words,
     ):
-        return "temperature.other", (m[1] or m[2]).replace(" two", " 2")
+        target = (m[1] or m[2]).replace(" two", " 2")
+        if target == room:
+            return "temperature.room", None
+        return "temperature.other", target
     if re.fullmatch(
-        rf"{WHAT}(?:current )?(?:kitchen temperature|temperature(?: in (?:here|(?:the )?kitchen|this room))?)|how (?:warm|cold|hot) is it (?:in here|in the kitchen|in this room)",
+        rf"{WHAT}(?:current )?temperature(?: in (?:here|this room))?|how (?:warm|cold|hot) is it (?:in here|in this room)",
         words,
     ):
         return "temperature.room", None
@@ -208,7 +214,7 @@ def recognize(text):
         target, value, source = m.groups()
         return "unit.convert", core.convert(amount(value), source, target, said=text)
     if re.fullmatch(
-        rf"(?:turn|switch|put) (?:(?:on|off) (?:the )?{LIGHT}|(?:the )?{LIGHT} (?:on|off))",
+        rf"(?:turn|switch|put) (?:(?:on|off) (?:the )?{light}|(?:the )?{light} (?:on|off))",
         words,
     ):
         return "light.power", power.command(words)[0]
@@ -225,22 +231,85 @@ def duration(seconds):
     )
 
 
-class KitchenPilot:
-    def __init__(self, runtime):
+async def setup_rooms(runtime, entry):
+    """Persist only the administrator's routing preferences, never voice history."""
+    store = Store(runtime.hass, 1, "echo_experience.nlu")
+    lock = asyncio.Lock()
+
+    def apply(settings):
+        for area, pilot in runtime.pilots.items():
+            if settings.get("enabled") is True:
+                if not pilot.enabled:
+                    pilot.archive_after = dt.utcnow()
+                pilot.enabled = True
+                pilot.household_readings = (
+                    area == "kitchen"
+                    and settings.get("kitchen_household_readings") is True
+                )
+            else:
+                pilot.disable()
+
+    async def toggle(call):
+        async with lock:
+            settings = dict(call.data)
+            await store.async_save(settings)
+            apply(settings)
+
+    try:
+        settings = await store.async_load()
+    except Exception as err:  # Leave Echo Home available if storage cannot load.
+        _LOGGER.warning("Leaving room NLU disabled (%s)", type(err).__name__)
+        settings = None
+    if isinstance(settings, dict):
+        apply(settings)
+    async_register_admin_service(
+        runtime.hass,
+        DOMAIN,
+        "set_nlu",
+        toggle,
+        schema=vol.Schema(
+            {
+                vol.Required("enabled"): bool,
+                vol.Optional("kitchen_household_readings", default=False): bool,
+            }
+        ),
+    )
+    entry.async_on_unload(lambda: runtime.hass.services.async_remove(DOMAIN, "set_nlu"))
+    for pilot in runtime.pilots.values():
+        if pilot is not runtime.pilot:
+            entry.async_on_unload(pilot.disable)
+
+
+class RoomPilot:
+    def __init__(self, runtime, area="kitchen"):
         self.runtime = runtime
+        self.area = area
+        self.room = area.replace("_", " ")
         self.enabled = False
         self.counts = {"direct": 0, "fallback": 0, "failed": 0}
         self.last = None
         self.timer_lock = asyncio.Lock()
+        self.archive_after = dt.utcnow()
         self.finished = None
         self.household_readings = False
         self.telemetry = KitchenTelemetry()
 
-    @staticmethod
-    def owns(profile):
+    def owns(self, profile):
+        if not profile or profile.get("area_id") != self.area:
+            return False
+        if self.area == "kitchen":
+            return profile.get("id") == "echo_show_8"
         return (
-            profile.get("id") == "echo_show_8" and profile.get("area_id") == "kitchen"
+            self.area in self.runtime.assist_areas
+            and profile.get("id") != "echo_show_8"
         )
+
+    def room_light(self, profile):
+        rule = self.runtime.lighting_rules.get(self.area, {})
+        pinned = profile.get("room_light")
+        if pinned and rule.get("light") and pinned != rule["light"]:
+            raise Defer("conflicting_lights")
+        return pinned or rule.get("light")
 
     def register(self, entry):
         hass = self.runtime.hass
@@ -274,6 +343,7 @@ class KitchenPilot:
 
     def status(self):
         return {
+            "area": self.area,
             "enabled": self.enabled,
             "household_readings": self.household_readings,
             "counts": self.counts.copy(),
@@ -327,13 +397,52 @@ class KitchenPilot:
         self.finished = None
         return True
 
+    def check_dot_alarm(self, origin):
+        hass = self.runtime.hass
+        alarms = [
+            e.entity_id
+            for e in er.async_entries_for_device(er.async_get(hass), origin)
+            if e.domain == "binary_sensor"
+            and not e.disabled_by
+            and e.entity_id.endswith("_timer_ringing")
+        ]
+        if len(alarms) != 1 or not hass.states.is_state(alarms[0], "off"):
+            raise Defer("alarm_unconfirmed")
+
+    def dot_finish(self, manager, origin):
+        """Dots have no Kiosk dismissal events. Require a single recent finish."""
+        self.finished = None
+        entity = manager.list_for(origin)
+        if entity is None:
+            return
+        now = dt.utcnow()
+        recent = []
+        for item in entity.timers:
+            if item.status not in ("finished", "cancelled") or not item.ended_at:
+                return
+            age = (now - item.ended_at).total_seconds()
+            if age < 0:
+                return
+            if item.ended_at > self.archive_after and age <= REPEAT_WINDOW:
+                recent.append((item, age))
+        if len(recent) == 1:
+            item, age = recent[0]
+            seconds = item.total_duration.total_seconds()
+            if (
+                item.status == "finished"
+                and seconds.is_integer()
+                and 1 <= seconds <= 86400
+            ):
+                self.finished = (origin, int(seconds), time.monotonic() - age)
+
     def prepare_timer(self, p, origin, op, seconds, user):
         runtime = self.runtime
         manager = runtime.timer_manager()
         target = runtime.timer_identity(p, origin)
         if (
             not self.enabled
-            or runtime.voice_area(p, origin) != "kitchen"
+            or not self.owns(p)
+            or runtime.voice_area(p, origin) != self.area
             or not manager
             or not manager.is_timer_device(origin)
             or not target
@@ -346,10 +455,14 @@ class KitchenPilot:
             raise Defer("permission")
         if runtime.ringing_timers(p):
             raise Defer("ringing")
+        if p.get("screenless"):
+            self.check_dot_alarm(origin)
         timers = runtime.timers(p)
         if timers:
             self.finished = None
         if op == "repeat" or (op in ("add", "more") and not timers):
+            if p.get("screenless") and not timers:
+                self.dot_finish(manager, origin)
             previous = self.recent_seconds(origin)
             if previous is None:
                 raise Defer("no_recent_timer")
@@ -428,7 +541,7 @@ class KitchenPilot:
         kind = "unrecognized"
         try:
             p = runtime.profile_for_device(origin)
-            if not p or not self.owns(p) or runtime.voice_area(p, origin) != "kitchen":
+            if not self.owns(p) or runtime.voice_area(p, origin) != self.area:
                 return None
             ident = core.match_identity(p, device_id=origin)
             satellite = (
@@ -442,7 +555,7 @@ class KitchenPilot:
         dispatch = None
         reason = "unrecognized"
         try:
-            proposal = recognize(request.text)
+            proposal = recognize(request.text, self.room)
             if proposal:
                 kind, value = proposal
                 reason = "missing_evidence"
@@ -455,7 +568,7 @@ class KitchenPilot:
                     or not user.permissions.check_entity(satellite, POLICY_CONTROL)
                 ):
                     raise Defer("permission")
-                if not self.enabled or runtime.voice_area(p, origin) != "kitchen":
+                if not self.enabled or runtime.voice_area(p, origin) != self.area:
                     raise ValueError
                 if kind.startswith("weather."):
                     if user and not user.permissions.check_entity(
@@ -466,24 +579,24 @@ class KitchenPilot:
                     if not weather or weather.state in ("unknown", "unavailable"):
                         raise Defer("unavailable")
                     forecast = await runtime.forecast(p)
-                    if not self.enabled or runtime.voice_area(p, origin) != "kitchen":
+                    if not self.enabled or runtime.voice_area(p, origin) != self.area:
                         raise Defer("validation")
                     answer = daily_answer(forecast, kind.split(".")[1], value)
                 elif kind == "light.power":
                     route = runtime.assist_route(
-                        p, origin, request.text, requested="kitchen"
+                        p, origin, request.text, requested=self.area
                     )
                     if (
-                        route.area != "kitchen"
+                        route.area != self.area
                         or route.action != value
                         or not route.override
-                        or route.entity != p.get("room_light")
+                        or route.entity != self.room_light(p)
                     ):
                         raise ValueError
                     dispatch = time.monotonic()
                     result = await runtime.assist_power(
                         p,
-                        {"room": "kitchen"},
+                        {"room": self.area},
                         request.context,
                         origin,
                         pilot_route=route,
@@ -498,6 +611,8 @@ class KitchenPilot:
                             p, origin, kind.split(".")[1], value, user
                         )
                         if args is not None:
+                            if p.get("screenless") and args["operation"] == "start":
+                                self.archive_after = dt.utcnow()
                             repeat = kind == "timer.repeat"
                             if not repeat:
                                 self.finished = None
@@ -531,10 +646,10 @@ class KitchenPilot:
             if dispatch is not None:
                 self.record("failed", kind, start, "unconfirmed", dispatch)
                 _LOGGER.warning(
-                    "Kitchen NLU could not confirm %s (%s)", kind, type(err).__name__
+                    "Echo NLU could not confirm %s (%s)", kind, type(err).__name__
                 )
                 return "I couldn't confirm that. Please check before trying again."
-            _LOGGER.debug("Kitchen NLU deferred %s (%s)", kind, type(err).__name__)
+            _LOGGER.debug("Echo NLU deferred %s (%s)", kind, type(err).__name__)
             reason = str(err) if isinstance(err, Defer) else "validation"
         if self.enabled:
             self.record("fallback", kind, start, reason)
@@ -548,7 +663,9 @@ class KitchenPilot:
             if user and not user.permissions.check_entity(entity, POLICY_READ):
                 raise Defer("permission")
             if not (
-                self.household_readings and entity in READINGS
+                self.area == "kitchen"
+                and self.household_readings
+                and entity in READINGS
             ) and not async_should_expose(hass, "conversation", entity):
                 raise Defer("not_exposed")
             item = hass.states.get(entity)
@@ -568,15 +685,17 @@ class KitchenPilot:
         if kind == "clock":
             return dt.now().strftime("It's %I:%M %p.").replace("It's 0", "It's ")
         if kind == "room.identify":
-            return "You're in the kitchen."
+            return f"You're in the {self.room}."
         if kind == "unit.convert":
             note = value.get("note", "").removesuffix(" Say which one in the answer.")
             return (value["equation"] + ". " + note).strip()
         if kind == "device.status":
-            light = runtime.resolve_light("kitchen", profile["room_light"])
+            light = runtime.resolve_light(self.area, self.room_light(profile))
             status = state(light).state
             if status in ("on", "off"):
-                return f"The kitchen lights are {status}."
+                return f"The {self.room} lights are {status}."
+        if kind == "temperature.room" and self.area != "kitchen":
+            kind, value = "temperature.other", self.room
         if kind == "temperature.room" and self.household_readings:
             return f"The kitchen is {number(KITCHEN, '\u00b0C'):g} degrees Celsius."
         if kind == "temperature.other":

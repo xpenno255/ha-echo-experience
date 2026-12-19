@@ -1,4 +1,4 @@
-"""Read the kitchen pilot's bounded diagnostics through the HA admin socket."""
+"""Read one Echo room's bounded diagnostics through the HA admin socket."""
 
 import argparse
 from collections import Counter
@@ -9,7 +9,8 @@ from statistics import median
 def report(data, after=0):
     rows = [row for row in data["recent"] if row["seq"] > after]
     counts = data["counts"]
-    yield f"Kitchen pilot enabled={data['enabled']} household_readings={data['household_readings']}"
+    room = data.get("area", "kitchen").replace("_", " ").capitalize()
+    yield f"{room} pilot enabled={data['enabled']} household_readings={data['household_readings']}"
     yield "Since reload  " + "  ".join(f"{k}={v}" for k, v in counts.items())
     if after > sum(counts.values()):
         yield "The sequence has reset. Check the integration reload time."
@@ -48,13 +49,16 @@ def report(data, after=0):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--device", default="echo_show_8", help="Echo profile ID")
     parser.add_argument(
         "--after", type=int, default=0, help="Exclude sequence numbers up to this one"
     )
     args = parser.parse_args()
     from ha_client import commands
 
-    data = commands({"type": "echo_experience/kitchen_nlu", "limit": 256})[0]
+    data = commands(
+        {"type": "echo_experience/kitchen_nlu", "device": args.device, "limit": 256}
+    )[0]
     for line in report(data, args.after):
         print(line)
 

@@ -1,5 +1,12 @@
 # Changes
 
+## 0.22.0 - Local voice handling and LLM fallback across Echo rooms
+
+- Echo Home can answer directly in all configured Echo rooms. Unsupported or uncertain requests continue to the language model in the same turn. An attempted action is never retried through the model.
+- Local lights, room temperature and timer commands use the requesting room. Screenless Dots check the device alarm and timer list before reusing a recent duration. Unassigned devices stay outside local NLU.
+- Timing history and counts are separate for each room. Select a profile with `kitchen_nlu_report.py --device PROFILE_ID`.
+- Restart Core after installing, then run `echo_experience.set_nlu` with `enabled` set to true. The optional `kitchen_household_readings` flag grants extra sensor access only in the kitchen. Both settings default to off and survive restarts. The original kitchen action remains a temporary override. See `docs/kitchen-nlu.md`.
+
 ## 0.21.0 - Kitchen timer controls, household answers and voice timings
 
 - Pause, resume, extend and cancel a single kitchen timer by voice. Starts and extensions accept durations such as "one minute and thirty seconds". Unclear requests continue to Echo Home.

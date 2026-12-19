@@ -59,7 +59,8 @@ class PilotTests(IsolatedAsyncioTestCase):
             timer_identity=lambda p, origin: p["native"],
             execute=AsyncMock(return_value={"status": "completed"}),
         )
-        self.pilot = self.r.pilot = nlu.KitchenPilot(self.r)
+        self.pilot = self.r.pilot = nlu.RoomPilot(self.r)
+        self.r.pilot_for = lambda p: self.r.pilot if self.r.pilot.owns(p) else None
         self.hook = object.__new__(LightHolds)
         self.hook.runtime = self.r
         self.hook.rooms = {"kitchen": {}}
@@ -74,7 +75,7 @@ class PilotTests(IsolatedAsyncioTestCase):
         )
 
     async def test_opt_in_and_admin_disable(self):
-        pilot = self.r.pilot = nlu.KitchenPilot(self.r)
+        pilot = self.r.pilot = nlu.RoomPilot(self.r)
         with patch.object(nlu, "async_register_admin_service") as register:
             pilot.register(Mock())
         callback = register.call_args.args[3]
@@ -628,3 +629,234 @@ class PilotTimerListTests(ListBase):
         self.lists["esp-kitchen"]._entry_data.available = False
         self.assertIsNone(await self.say("Set a two minute timer"))
         self.assertFalse(self.lists["esp-kitchen"].timers)
+
+
+class RoomTests(ListBase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        from custom_components.echo_experience import Experience, assist
+
+        areas = ("bedroom", "living_room", "studio", "study")
+        self.kitchen.update(id="echo_show_8", area_id="kitchen")
+        self.dots = {
+            area: dict(
+                id="dot_" + area,
+                screenless=True,
+                device_id="esp-" + area,
+                satellite="assist_satellite.ks_" + area,
+                area_id=area,
+                music_player=None,
+                weather="weather.home",
+            )
+            for area in (*areas, "spare")
+        }
+        self.dots["spare"]["area_id"] = None
+        self.r = Experience(
+            self.hass,
+            dict(
+                devices=[self.kitchen, *self.dots.values()],
+                assist_areas=["kitchen", *areas],
+                lighting_overrides={a: dict(light="light." + a) for a in areas},
+            ),
+        )
+        self.hook = object.__new__(LightHolds)
+        self.hook.runtime = self.r
+        self.hook.rooms = {a: {} for a in areas}
+        self.hook.active = {}
+        self.r.assist_power = AsyncMock(return_value={"status": "request_accepted"})
+        self.entries = {}
+        for a, p in self.dots.items():
+            for e in [
+                p["satellite"],
+                "light." + a,
+                "binary_sensor." + a + "_timer_ringing",
+            ]:
+                self.entries[e] = NS(
+                    entity_id=e,
+                    domain=e.split(".")[0],
+                    disabled_by=None,
+                    area=p["area_id"],
+                    device_id=p["device_id"],
+                )
+                self.states[e] = NS(state="off", attributes={})
+        registry = NS(entities=self.entries, async_get=self.entries.get)
+        self.enterContext(patch.object(nlu.er, "async_get", return_value=registry))
+        self.enterContext(
+            patch.object(
+                nlu.er,
+                "async_entries_for_device",
+                side_effect=lambda reg, d: [
+                    e for e in reg.entities.values() if e.device_id == d
+                ],
+            )
+        )
+        self.enterContext(
+            patch.object(
+                nlu.er, "async_get_effective_area_id", side_effect=lambda h, e: e.area
+            )
+        )
+        self.enterContext(
+            patch.object(
+                assist,
+                "area_names",
+                return_value=[(a, a.replace("_", " ")) for a in areas],
+            )
+        )
+        self.enterContext(patch.object(assist, "exposed_names", return_value=set()))
+        self.enterContext(
+            patch(
+                "custom_components.echo_experience.async_should_expose",
+                return_value=True,
+            )
+        )
+        self.enterContext(
+            patch.object(
+                nlu,
+                "async_should_expose",
+                side_effect=lambda h, d, e: e not in nlu.READINGS,
+            )
+        )
+        self.store = NS(async_load=AsyncMock(return_value=None), async_save=AsyncMock())
+        self.enterContext(patch.object(nlu, "Store", return_value=self.store))
+        self.register = self.enterContext(
+            patch.object(nlu, "async_register_admin_service")
+        )
+        await nlu.setup_rooms(self.r, Mock())
+        self.assertFalse(any(p.enabled for p in self.r.pilots.values()))
+        self.assertEqual(self.register.call_args.args[2], "set_nlu")
+        self.toggle = self.register.call_args.args[3]
+        await self.toggle(NS(data=dict(enabled=True, kitchen_household_readings=True)))
+
+    async def say(self, text, room="bedroom", user=None):
+        return await self.hook.voice(
+            NS(text=text, device_id="esp-" + room, context=NS(user_id=user))
+        )
+
+    async def test_persistence_and_sensor_isolation(self):
+        settings = self.store.async_save.call_args.args[0]
+        self.assertEqual(settings, dict(enabled=True, kitchen_household_readings=True))
+        await self.toggle(NS(data=dict(enabled=False)))
+        self.assertFalse(
+            any(p.enabled or p.household_readings for p in self.r.pilots.values())
+        )
+        self.assertIsNone(await self.say("What time is it?"))
+        self.store.async_load.return_value = settings
+        await nlu.setup_rooms(self.r, Mock())
+        self.assertTrue(all(p.enabled for p in self.r.pilots.values()))
+        self.assertEqual(
+            [a for a, p in self.r.pilots.items() if p.household_readings], ["kitchen"]
+        )
+        self.states[nlu.CHARGE] = NS(
+            state="47", attributes={"unit_of_measurement": "%"}
+        )
+        self.assertIn(
+            "47", self.r.pilot.read(self.kitchen, "battery.status", None, None)
+        )
+        self.assertIsNone(await self.say("How full is the home battery?"))
+        self.assertEqual(
+            self.r.pilots["bedroom"].telemetry.recent(1)[0]["reason"], "not_exposed"
+        )
+        await self.toggle(NS(data=dict(enabled=True)))
+        self.assertFalse(self.r.pilot.household_readings)
+        self.store.async_save.side_effect = OSError
+        with self.assertRaises(OSError):
+            await self.toggle(NS(data=dict(enabled=False)))
+        self.assertTrue(self.r.pilot.enabled)
+
+    async def test_local_lights_and_temperature(self):
+        for area in ("bedroom", "study", "studio", "living_room"):
+            room = area.replace("_", " ")
+            self.hass.states.async_all = lambda domain: [
+                NS(
+                    entity_id="climate.local",
+                    attributes={"friendly_name": room.title()},
+                )
+            ]
+            self.states["climate.local"] = NS(
+                state="heat",
+                attributes={"current_temperature": 18, "temperature_unit": "\u00b0C"},
+            )
+            self.assertIn(room, await self.say("Which room am I in?", area))
+            self.assertIn(room, await self.say("What's the temperature in here?", area))
+            self.assertIn(room, await self.say("Are the lights on?", area))
+            for phrase in ("Turn on the lights", f"Turn off the {room} lights"):
+                self.assertEqual(await self.say(phrase, area), "OK.")
+                route = self.r.assist_power.call_args.kwargs["pilot_route"]
+                self.assertEqual(
+                    (route.area, route.entity, route.override),
+                    (area, "light." + area, True),
+                )
+            self.assertIsNone(await self.say("Turn on the kitchen lights", area))
+            self.assertIsNone(await self.say("Why is the sky blue?", area))
+            self.assertEqual(
+                self.r.pilots[area].counts, dict(direct=5, fallback=2, failed=0)
+            )
+        self.assertEqual(self.r.assist_power.await_count, 8)
+        self.assertEqual(self.r.pilot.counts["direct"], 0)
+
+    async def test_unassigned_stale_and_denied(self):
+        for room in ("spare", "unknown"):
+            self.assertIsNone(await self.say("Which room am I in?", room))
+        self.assertIn("Name a room", await self.say("Turn on the lights", "spare"))
+        self.assertNotIn("nlu", self.r.snapshot(self.dots["spare"]))
+        self.entries["assist_satellite.ks_bedroom"].area = "studio"
+        self.assertIsNone(await self.say("Turn on the lights"))
+        self.entries["assist_satellite.ks_bedroom"].area = "bedroom"
+        self.hass.auth = NS(
+            async_get_user=AsyncMock(
+                return_value=NS(permissions=NS(check_entity=lambda *a: False))
+            )
+        )
+        self.assertIsNone(await self.say("Turn on the lights", user="denied"))
+        self.entries["light.bedroom"].area = "studio"
+        self.assertIsNone(await self.say("Turn on the lights"))
+        self.r.assist_power.assert_not_awaited()
+
+    async def test_admin_report_by_profile(self):
+        await self.say("Which room am I in?")
+        self.hass.data[nlu.DOMAIN] = self.r
+        connection = Mock()
+        connection.user.is_admin = True
+        ws_kitchen_nlu(self.hass, connection, dict(id=1, device="dot_bedroom", limit=5))
+        result = connection.send_result.call_args.args[1]
+        self.assertEqual(result["area"], "bedroom")
+        self.assertEqual(result["recent"][0]["intent"], "room.identify")
+        self.assertIn("Bedroom pilot", next(report(result)))
+        self.assertFalse(self.r.pilot.telemetry.recent(5))
+
+    async def test_dot_timer_alarm_owner_and_single_repeat(self):
+        self.assertIn("2 minutes", await self.say("Set a two minute timer"))
+        self.assertIn("paused", await self.say("Pause the timer"))
+        self.assertIn("resumed", await self.say("Resume the timer"))
+        item = self.lists["esp-bedroom"].timers[0]
+        item.status = "finished"
+        item.ended_at = nlu.dt.utcnow()
+        alarm = self.states["binary_sensor.bedroom_timer_ringing"]
+        for alarm.state in ("on", "unavailable"):
+            self.assertIsNone(await self.say("Set it again"))
+            self.assertIsNone(await self.say("Set a timer for a minute"))
+        alarm.state = "off"
+        self.assertIsNone(await self.say("Set it again", "study"))
+        self.assertIn("2 minutes", await self.say("Set it again"))
+        self.assertIn("cancelled", await self.say("Cancel the timer"))
+        self.lists["esp-bedroom"].items.pop("L2")
+        self.assertIsNone(await self.say("Set it again"))
+        self.assertFalse(self.lists["esp-kitchen"].timers)
+
+    async def test_dot_archive_requires_one_recent_finish_since_enable(self):
+        from test_timer_bridge import Item
+
+        items = self.lists["esp-bedroom"].items
+        item = items["a"] = Item("a", None, 60, "finished")
+        item.ended_at = nlu.dt.utcnow() - timedelta(minutes=4)
+        self.assertIsNone(await self.say("Set it again"))
+        item.ended_at = nlu.dt.utcnow()
+        await self.toggle(NS(data=dict(enabled=False)))
+        await self.toggle(NS(data=dict(enabled=True)))
+        self.assertIsNone(await self.say("Set it again"))
+        item.ended_at = nlu.dt.utcnow()
+        items["b"] = Item("b", None, 90, "finished")
+        items["b"].ended_at = nlu.dt.utcnow()
+        self.assertIsNone(await self.say("Set it again"))
+        items.pop("b")
+        self.assertIn("3 minutes", await self.say("Give me another three minutes"))

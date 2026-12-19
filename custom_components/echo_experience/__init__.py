@@ -34,7 +34,7 @@ from .areas import AreaRouter
 from .core import room_config, lighting_rules
 from . import assist, lighting, power
 from .light_holds import LightHolds
-from .kitchen_nlu import KitchenPilot
+from .kitchen_nlu import RoomPilot, setup_rooms
 
 DOMAIN='echo_experience'
 EVENT='echo_experience_update'
@@ -64,6 +64,7 @@ async def async_setup_entry(hass, entry):
         runtime.holds=LightHolds(runtime,config['lighting_holds'])
         await runtime.holds.start(entry)
         runtime.pilot.register(entry)
+        await setup_rooms(runtime,entry)
     hass.data[DOMAIN]=runtime
     version=await hass.async_add_executor_job(integration_version,hass)
     # The card, its resource, the dashboard and the stop route ship with the integration. A failure in one is a
@@ -142,9 +143,10 @@ class Experience:
         self.forecasts={}
         self.locks={}
         self.holds=None
-        self.pilot=KitchenPilot(self)
         self.lighting_rules=lighting_rules(config)
         self.assist_areas=set(config.get('assist_areas', []))
+        self.pilots={area:RoomPilot(self,area) for area in self.assist_areas | {'kitchen'}}
+        self.pilot=self.pilots['kitchen']
         self.televisions=config.get('televisions',{})
         self.christmas_light=config.get('christmas_light')
         self.music_players={}
@@ -166,6 +168,10 @@ class Experience:
 
     def profile(self,slug):
         return next((p for p in self.profiles if p['id']==slug),None)
+
+    def pilot_for(self,p):
+        pilot=self.pilots.get(p.get('area_id')) if p else None
+        return pilot if pilot and pilot.owns(p) else None
 
     def device_of(self,entity_id):
         """Entity registry lookup, kept separate so tests can stand in for it."""
@@ -244,8 +250,10 @@ class Experience:
                 'identities':[{k:v for k,v in i.items() if k!='node'} for i in identities(p)]}
 
     def snapshot(self,p):
+        pilot=self.pilot_for(p)
         return {'profile':p,'hold_rooms':{k:v['light'] for k,v in self.holds.rooms.items()} if self.holds else {},'timers':self.timers(p),'ringing':self.ringing_timers(p),'result':self.results.get(p['id']),
-                **({'kitchen_nlu':self.pilot.status()} if self.pilot.owns(p) else {}),
+                **({'nlu':pilot.status()} if pilot else {}),
+                **({'kitchen_nlu':pilot.status()} if pilot is self.pilot else {}),
                 'music_player':self.music_players.get(p['id'],p['music_player']),
                 'forecast':self.forecasts.get(p['weather']),'runtime':self.runtime_info(p)}
 
@@ -282,7 +290,7 @@ class Experience:
             data=event.data
             if data.get('event_type')=='finished' and data.get('timer_id'):
                 self.ringing.setdefault(p['id'],{})[data['timer_id']]={'id':data['timer_id'],'name':data.get('name') or 'Timer','total_seconds':data.get('total_seconds'),'finished_at':time.time(),'runtime':'dashboard'}
-            self.pilot.timer_event(p,p['device_id'],data)
+            if pilot:=self.pilot_for(p):pilot.timer_event(p,p['device_id'],data)
             # Native Voice Satellite owns audio and completion/dismissal; no duplicate alarm.
             self.hass.bus.async_fire(EVENT,{'device':p['id'],'timers':self.timers(p),'ringing':self.ringing_timers(p),'timer_event':dict(data)})
             if self.screen_hold:self.screen_hold.schedule(p)
@@ -298,7 +306,7 @@ class Experience:
         kind,timer_id=data.get('event_type'),data.get('timer_id')
         if kind=='finished' and timer_id:
             self.ringing.setdefault(p['id'],{})[timer_id]={'id':timer_id,'name':data.get('name') or 'Timer','total_seconds':data.get('total_seconds'),'finished_at':time.time(),'runtime':'native'}
-        self.pilot.timer_event(p,ident['device_id'],data)
+        if pilot:=self.pilot_for(p):pilot.timer_event(p,ident['device_id'],data)
         if kind=='dismissed' and timer_id:
             # Silenced on the Kiosk (tap, stop word or vs_cancel): the device's own report, never a guess.
             self.forget(p,[timer_id])
@@ -817,7 +825,8 @@ class Experience:
                 said=user_said()
                 if pilot_repeat:
                     # Only the pilot can supply this keyword, never a model or card argument.
-                    if not self.pilot.consume_repeat(p,origin,seconds):raise ValueError(NO_LENGTH)
+                    pilot=self.pilot_for(p)
+                    if not pilot or not pilot.consume_repeat(p,origin,seconds):raise ValueError(NO_LENGTH)
                 elif said and not states_a_length(said):raise ValueError(NO_LENGTH)
                 before=set(manager.timers)
                 hours,remainder=divmod(seconds,3600)
@@ -1089,14 +1098,15 @@ def ws_resolve(hass,connection,msg):
     except ValueError as err:connection.send_error(msg['id'],'echo_error',str(err))
 
 @websocket_api.require_admin
-@websocket_api.websocket_command({vol.Required('type'):'echo_experience/kitchen_nlu',vol.Optional('limit',default=50):vol.All(int,vol.Range(min=1,max=256))})
+@websocket_api.websocket_command({vol.Required('type'):'echo_experience/kitchen_nlu',vol.Optional('device',default='echo_show_8'):str,vol.Optional('limit',default=50):vol.All(int,vol.Range(min=1,max=256))})
 @callback
 def ws_kitchen_nlu(hass,connection,msg):
     """Return the pilot's timing history only to an administrator."""
     try:
-        runtime,profile=access(hass,connection,'echo_show_8',POLICY_READ)
-        if not runtime.pilot.owns(profile):raise ValueError('Kitchen profile unavailable')
-        connection.send_result(msg['id'],{**runtime.pilot.status(),'recent':runtime.pilot.telemetry.recent(msg['limit'])})
+        runtime,profile=access(hass,connection,msg.get('device','echo_show_8'),POLICY_READ)
+        pilot=runtime.pilot_for(profile)
+        if not pilot:raise ValueError('Room NLU unavailable')
+        connection.send_result(msg['id'],{**pilot.status(),'recent':pilot.telemetry.recent(msg['limit'])})
     except ValueError as err:connection.send_error(msg['id'],'echo_error',str(err))
 
 @websocket_api.websocket_command({vol.Required('type'):'echo_experience/state',vol.Required('device'):str,vol.Optional('forecast',default=False):bool})

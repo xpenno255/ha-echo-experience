@@ -1,3 +1,17 @@
+set_nlu:
+  name: Set Echo Home NLU
+  description: Enable local handling with automatic LLM fallback in all configured Echo rooms. This setting survives restarts.
+  fields:
+    enabled:
+      name: Enabled
+      required: true
+      selector:
+        boolean:
+    kitchen_household_readings:
+      name: Kitchen household readings
+      description: Allow only the kitchen Show profile to read the additional temperature and energy sensors. Defaults to off.
+      selector:
+        boolean:
 set_kitchen_nlu:
   name: Set kitchen NLU pilot
   description: Enable or disable local voice handling on the kitchen Echo until the next integration reload or Core restart.

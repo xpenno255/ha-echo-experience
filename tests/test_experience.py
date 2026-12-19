@@ -667,6 +667,7 @@ class SetupTest(unittest.IsolatedAsyncioTestCase):
   self.calls={}
   self.patches=[
    patch('custom_components.echo_experience.areas.discover',return_value=[]),
+   patch('custom_components.echo_experience.kitchen_nlu.Store',return_value=NS(async_load=AsyncMock(return_value=None))),
    patch.object(module.frontend,'async_register_static_path',AsyncMock(side_effect=lambda hass:self.calls.setdefault('static',True))),
    patch.object(module.frontend,'async_ensure_resource',AsyncMock(side_effect=lambda hass,v:self.calls.setdefault('resource',v))),
    patch.object(module.dashboard,'async_manage',AsyncMock(side_effect=lambda hass,profiles,v,enabled=True:self.calls.setdefault('dashboard',(v,enabled)))),
