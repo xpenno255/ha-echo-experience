@@ -888,6 +888,124 @@ class RoomTests(ListBase):
             self.r.pilots["bedroom"].telemetry.recent(1)[0]["reason"], "permission"
         )
 
+    def radio_setup(self):
+        self.player = "media_player.private"
+        self.native = "media_player.speaker"
+        self.station = {"name": "Private FM", "uri": "library://radio/42"}
+        self.dots["bedroom"].update(
+            music_assistant_entry="entry",
+            music_player=self.player,
+            speakers=[{"entity_id": self.player}],
+            native_players=[self.native],
+        )
+        self.states[self.player] = NS(state="playing", attributes={})
+        self.states[self.native] = NS(
+            state="playing", attributes=dict(media_content_id="before", volume_level=0.05)
+        )
+        self.r.ducking = NS(leases={self.native: dict(original=0.5, ducked=0.05)})
+        self.room = self.r.pilots["bedroom"]
+        self.addCleanup(self.room.disable)
+        self.remove_listener = Mock()
+        self.tracker = self.enterContext(
+            patch("custom_components.echo_experience.kitchen_telemetry.async_track_state_change_event",
+                  return_value=self.remove_listener)
+        )
+        self.call = self.hass.services.async_call = AsyncMock(
+            return_value={"radio": [self.station]}
+        )
+
+    async def test_radio_startup_and_volume_markers(self):
+        self.radio_setup()
+        self.assertEqual(await self.say("Alexa, play Private FM please."), "OK.")
+        lookup, play = self.call.await_args_list
+        self.assertTrue(lookup.args[2]["library_only"])
+        self.assertEqual(play.args[:2], ("music_assistant", "play_media"))
+        self.assertEqual(play.args[2], dict(entity_id=self.player, media_type="radio",
+                                           media_id="library://radio/42", enqueue="replace"))
+        self.assertTrue(play.kwargs["blocking"])
+        self.assertIs(lookup.kwargs["context"], play.kwargs["context"])
+        self.assertEqual(self.tracker.call_args.args[1], [self.native])
+        changed = self.tracker.call_args.args[2]
+        row = self.room.telemetry.rows[-1]
+        fields = row["music"][0]
+        self.assertEqual(row["route"], "direct")
+        self.assertGreaterEqual(fields["accepted_ms"], fields["request_ms"])
+        self.assertFalse(fields["early_ack"])
+        old = self.states[self.native]
+        changed(NS(data=dict(new_state=old, old_state=old)))
+        self.assertNotIn("playing_ms", fields)
+        next_state = NS(state="playing", attributes=dict(media_content_id="after", volume_level=0.05))
+        changed(NS(data=dict(new_state=next_state, old_state=old)))
+        self.assertIn("playing_ms", fields)
+        self.assertNotIn("restored_ms", fields)
+        restored = NS(state="playing", attributes=dict(media_content_id="after", volume_level=0.5))
+        changed(NS(data=dict(new_state=restored, old_state=next_state)))
+        self.assertGreaterEqual(fields["restored_ms"], fields["playing_ms"])
+        self.remove_listener.assert_called_once()
+        self.assertNotIn("private", str(row).lower())
+        self.assertNotIn("library://", str(row))
+
+    async def test_radio_defers_before_any_write(self):
+        self.radio_setup()
+        for result in ([], [dict(self.station, name="Private FM Extra")],
+                       [self.station, dict(self.station, uri="library://radio/43")],
+                       [dict(self.station, uri="provider://radio/42")], [self.station]*10):
+            self.call.return_value = {"radio": result}
+            self.assertIsNone(await self.say("play Private FM"))
+        self.call.side_effect = TimeoutError
+        self.assertIsNone(await self.say("play Private FM"))
+        self.assertTrue(all(c.args[1] == "search" for c in self.call.await_args_list))
+        self.call.reset_mock()
+        for phrase in ("play Private FM in the study", "play Private FM on Dot",
+                       "play Private FM and stop", "don't play Private FM", "play my playlist"):
+            self.assertIsNone(await self.say(phrase))
+        self.hass.auth = NS(async_get_user=AsyncMock(return_value=NS(
+            permissions=NS(check_entity=lambda e, policy: e != self.player))))
+        self.assertIsNone(await self.say("play Private FM", user="denied"))
+        self.call.assert_not_awaited()
+
+    async def test_radio_rechecks_group_after_search(self):
+        self.radio_setup()
+        async def changed(*args, **kwargs):
+            self.states[self.native].attributes["group_members"] = ["media_player.elsewhere"]
+            return {"radio": [self.station]}
+        self.call.side_effect = changed
+        self.assertIsNone(await self.say("play Private FM"))
+        self.call.assert_awaited_once()
+        self.assertEqual(self.call.await_args.args[1], "search")
+
+    async def test_radio_early_ack_late_failure_and_overlap(self):
+        self.radio_setup()
+        gate = asyncio.Event()
+        async def slow(domain, service, data, **kwargs):
+            if service == "search":
+                return {"radio": [self.station]}
+            if service == "play_media":
+                await gate.wait()
+                raise TimeoutError
+        self.call.side_effect = slow
+        self.assertEqual(await self.say("tune in to Private FM radio"), "OK.")
+        fields = self.room.telemetry.rows[-1]["music"][0]
+        self.assertTrue(fields["early_ack"])
+        self.assertNotIn("accepted_ms", fields)
+        self.assertIn("already starting", await self.say("play Private FM"))
+        gate.set()
+        await self.room.radio_task
+        self.assertEqual(fields["outcome"], "unconfirmed")
+        services = [c.args[1] for c in self.call.await_args_list]
+        self.assertEqual(services.count("play_media"), 1)
+        self.assertEqual(services.count("announce"), 1)
+        self.assertEqual(self.call.await_args.args[2]["entity_id"], self.dots["bedroom"]["satellite"])
+        self.assertEqual(self.room.counts["fallback"], 0)
+
+    async def test_radio_immediate_failure_never_retries(self):
+        self.radio_setup()
+        self.call.side_effect = [{"radio": [self.station]}, TimeoutError]
+        self.assertIn("couldn't confirm", await self.say("play Private FM"))
+        self.assertEqual(self.call.await_count, 2)
+        self.assertEqual(self.room.last["route"], "failed")
+        self.remove_listener.assert_called_once()
+
     async def test_music_stages_on_the_correct_fallback_only(self):
         p = self.dots["bedroom"]
         player = "media_player.private"

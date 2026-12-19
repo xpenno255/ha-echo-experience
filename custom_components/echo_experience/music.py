@@ -224,7 +224,7 @@ async def resolve_music(search, query, kind, artist='', album='', version=''):
 STATION_WORDS = ('radio', 'station')
 
 
-async def library_station(search, query):
+async def library_station(search, query, *, unique=False):
     """A radio station saved in the Music Assistant library whose name is the query, or None.
 
     "Absolute Radio", "smooth relax" and "Smooth Relax radio" all name the saved "Smooth Relax"/"Absolute Radio":
@@ -235,10 +235,19 @@ async def library_station(search, query):
     parts = words(query).split()
     if len(parts) > 1 and parts[-1] in STATION_WORDS:
         names.append(' '.join(parts[:-1]))
-    wanted = {key(name, 'radio') for name in names}
+    normalize = words if unique else lambda text: key(text, 'radio')
+    wanted = {normalize(name) for name in names}
+    matches = {}
     for name in dict.fromkeys(names):
         response = await search({'name': name, 'media_type': ['radio'], 'limit': 10, 'library_only': True})
-        for item in (response or {}).get('radio', []) or []:
-            if item.get('uri') and key(item.get('name', ''), 'radio') in wanted:
-                return summary(item)
-    return None
+        items = (response or {}).get('radio', []) or []
+        if unique and len(items) >= 10:
+            return None  # A truncated search cannot establish uniqueness.
+        for item in items:
+            if item.get('uri') and normalize(item.get('name', '')) in wanted:
+                if not unique:
+                    return summary(item)
+                if not item['uri'].startswith('library://radio/'):
+                    return None
+                matches[item['uri']] = summary(item)
+    return next(iter(matches.values())) if len(matches) == 1 else None

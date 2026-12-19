@@ -16,7 +16,8 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt
 
 from . import arithmetic, core, power
-from .kitchen_telemetry import KitchenTelemetry
+from .kitchen_telemetry import KitchenTelemetry, MusicTiming
+from .radio import radio_query, resolve_radio, start_radio
 
 _LOGGER = logging.getLogger(__name__)
 DOMAIN = "echo_experience"
@@ -180,6 +181,8 @@ def recognize(text, room="kitchen"):
         r"^(?:alexa[, ]+)?(?:(?:could|can|would) you )?(?:please )?", "", words
     )
     words = words.removesuffix(" please")
+    if station := radio_query(words):
+        return "radio.play", station
     if words in ("what time is it", "what's the time", "what is the time"):
         return "clock", None
     if words in ("what room am i in", "which room am i in"):
@@ -295,6 +298,7 @@ class RoomPilot:
         self.finished = None
         self.household_readings = False
         self.telemetry = KitchenTelemetry()
+        self.radio_task = None
 
     def owns(self, profile):
         if not profile or profile.get("area_id") != self.area:
@@ -340,6 +344,9 @@ class RoomPilot:
 
     def disable(self):
         self.enabled = self.household_readings = False
+        if self.radio_task:
+            self.radio_task.cancel()
+            self.radio_task = None
         self.finished = None
         self.telemetry.close()
 
@@ -358,6 +365,7 @@ class RoomPilot:
             self.runtime.hass, route, intent, start, reason, dispatch
         )
         self.last = {field: row[field] for field in ("route", "intent", "ms")}
+        return row
 
     def timer_event(self, profile, owner, event):
         if not self.enabled or not self.owns(profile):
@@ -572,7 +580,24 @@ class RoomPilot:
                     raise Defer("permission")
                 if not self.enabled or runtime.voice_area(p, origin) != self.area:
                     raise ValueError
-                if kind.startswith("weather."):
+                if kind == "radio.play":
+                    timing = MusicTiming(start, self.telemetry)
+                    with timing.stage("total"):
+                        data = await resolve_radio(self, p, request, user, value, timing)
+                        if data is None:
+                            raise Defer("no_unique_station")
+                        if self.radio_task and not self.radio_task.done():
+                            self.record("failed", kind, start, "busy")
+                            return "A station is already starting."
+                        dispatch = time.monotonic()
+                        ok = await start_radio(self, p, request, satellite, data, timing)
+                    row = self.record(
+                        "direct" if ok else "failed", kind, start,
+                        "action" if ok else "unconfirmed", dispatch,
+                    )
+                    row["music"] = [timing.fields]
+                    return "OK." if ok else "I couldn't confirm that station."
+                elif kind.startswith("weather."):
                     if user and not user.permissions.check_entity(
                         p["weather"], POLICY_READ
                     ):

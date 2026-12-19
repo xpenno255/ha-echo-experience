@@ -544,6 +544,19 @@ class Experience:
         with music_timing(self.pilot_for(p)) as timing:
             return await self._music(p,args,context,timing)
 
+    async def play_media(self,p,data,context,timing):
+        """Common dispatch boundary for resolved radio and the conversation tool."""
+        self.check_room_speakers(p)
+        timing.watch_playback(self,p,data['entity_id'])
+        try:
+            with timing.stage('play_media'):
+                await self.hass.services.async_call('music_assistant','play_media',data,blocking=True,context=context)
+        except BaseException:
+            if timing.observer and timing.observer.playback and timing.observer.playback[0] is timing:
+                timing.observer.end_playback('unconfirmed')
+            raise
+        timing.mark('accepted')
+
     async def _music(self,p,args,context,timing):
         self.check_room_speakers(p)
         spoken=user_said() if args.get('action','play') in ('play','search','shuffle') else ''
@@ -621,7 +634,6 @@ class Experience:
                 if station:
                     resolution={'status':'matched','match':station,'media_type':'radio'}
                     data={'entity_id':player,'media_id':station['uri'],'enqueue':'replace','media_type':'radio'}
-            domain,service='music_assistant','play_media'
             self.check_room_speakers(p)
             # Every play sets the queue's shuffle explicitly so an earlier shuffle never scrambles an album:
             # artists shuffle unless told otherwise, everything else plays in order.
@@ -644,15 +656,20 @@ class Experience:
             if action in ('pause','stop') and self.stop_route:self.stop_route.release(p['id'])
             domain,data='media_player',{'entity_id':target}
         self.check_room_speakers(p)
-        with timing.stage('play_media' if action=='play' else 'control'):
-            await self.hass.services.async_call(domain,service,data,blocking=True,context=context)
+        if action=='play':
+            await self.play_media(p,data,context,timing)
+        else:
+            with timing.stage('control'):
+                await self.hass.services.async_call(domain,service,data,blocking=True,context=context)
         if (p.get('screenless') or p.get('area_id')) and self.profile(p['id'])!=p:raise ValueError('Room changed during playback')
         self.music_players[p['id']]=player
         with timing.stage('publish'):
             await self.publish(p,'music',{'player':player})
         state=self.hass.states.get(target)
         result={'match':resolution.get('match') if resolution else None,'status':'request_accepted','player':target,'state':state.state,'title':state.attributes.get('media_title'),'note':'The request was accepted; report playback as started only if state is playing.'}
-        if action=='play':result['shuffle']=state.attributes.get('shuffle')
+        if action=='play':
+            result['shuffle']=state.attributes.get('shuffle')
+            result['note']='Keep the acknowledgement to one or two words. The request was accepted, playback may still be starting.'
         return result
 
     async def set_shuffle(self,entity_id,shuffle,context,force=False):

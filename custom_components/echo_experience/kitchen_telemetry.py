@@ -8,6 +8,7 @@ from copy import deepcopy
 
 from homeassistant.components.conversation.chat_log import async_subscribe_chat_logs
 from homeassistant.core import callback
+from homeassistant.helpers.event import async_track_state_change_event
 
 from .native import current_chat_log
 
@@ -19,8 +20,22 @@ def elapsed(start):
 class MusicTiming:
     """One invocation, with fixed stage labels and no tool inputs or outputs."""
 
-    def __init__(self):
+    def __init__(self, start=None, observer=None):
         self.fields = {}
+        self.start = start
+        self.observer = observer
+
+    def mark(self, name):
+        if self.start is not None:
+            self.fields.setdefault(name + "_ms", elapsed(self.start))
+
+    def watch_playback(self, runtime, profile, player):
+        self.mark("request")
+        if self.observer:
+            try:
+                self.observer.watch_playback(self, runtime, profile, player)
+            except Exception:  # Optional instrumentation must never prevent a play.
+                self.fields["observation"] = "unavailable"
 
     @contextmanager
     def stage(self, name):
@@ -36,10 +51,10 @@ class MusicTiming:
 
 @contextmanager
 def music_timing(pilot):
-    timing = MusicTiming()
     log = current_chat_log() if pilot and pilot.telemetry.pending else None
     key = getattr(log, "conversation_id", None)
     pending = pilot.telemetry.pending.get(key) if key else None
+    timing = MusicTiming(pending[1], pilot.telemetry) if pending else MusicTiming()
     try:
         with timing.stage("total"):
             yield timing
@@ -51,7 +66,8 @@ def music_timing(pilot):
         if pending and pilot.telemetry.pending.get(key) is pending:
             calls = pending[0].setdefault("music", [])
             if len(calls) < 8:
-                calls.append(dict(timing.fields))
+                # The speaker can report playback after the tool result.
+                calls.append(timing.fields)
 
 
 class KitchenTelemetry:
@@ -60,6 +76,63 @@ class KitchenTelemetry:
         self.pending = {}
         self.unsubscribe = None
         self.sequence = 0
+        self.playback = None
+
+    def watch_playback(self, timing, runtime, profile, player):
+        """Measure observed transitions, never infer a start from stale 'playing'."""
+        self.end_playback("superseded")
+        hass = runtime.hass
+        native = profile.get("native_players") or []
+        speaker = native[0] if native and player == profile["music_player"] else player
+        baseline = hass.states.get(speaker)
+        if not baseline:
+            timing.fields["observation"] = "unavailable"
+            return
+        before = baseline.attributes.get("media_content_id")
+        playing = baseline.state == "playing"
+        timing.fields["source"] = "native" if speaker != player else "selected"
+        leases = getattr(runtime.ducking, "leases", {})
+        lease = leases.get(speaker)
+        original = lease["original"] if lease else None
+        lowered = lease is not None and lease["ducked"] != original
+
+        @callback
+        def changed(event):
+            nonlocal lowered, original
+            state = event.data.get("new_state")
+            if not state or self.playback is None or self.playback[0] is not timing:
+                return
+            current = state.attributes.get("media_content_id")
+            if state.state == "playing" and (not playing or (current and current != before)):
+                timing.mark("playing")
+            # A previously idle speaker may be ducked only after it starts.
+            active = leases.get(speaker)
+            if active and active["ducked"] != active["original"]:
+                original = active["original"]
+                if state.attributes.get("volume_level") == active["ducked"]:
+                    lowered = True
+            previous = event.data.get("old_state")
+            if (lowered and previous and previous.attributes.get("volume_level") != original
+                    and state.attributes.get("volume_level") == original):
+                timing.mark("restored")
+            if "playing_ms" in timing.fields and "restored_ms" in timing.fields:
+                self.end_playback("observed")
+
+        unsubscribe = async_track_state_change_event(hass, [speaker], changed)
+        timeout = asyncio.get_running_loop().call_later(30, self.end_playback, "expired")
+        self.playback = timing, unsubscribe, timeout
+        timing.fields["observation"] = "pending"
+
+    @callback
+    def end_playback(self, reason):
+        if self.playback:
+            timing, unsubscribe, timeout = self.playback
+            self.playback = None
+            timeout.cancel()
+            unsubscribe()
+            if reason == "expired" and "playing_ms" in timing.fields:
+                reason = "observed"
+            timing.fields["observation"] = reason
 
     def record(self, hass, route, intent, start, reason, dispatch=None):
         self.sequence += 1
@@ -157,6 +230,7 @@ class KitchenTelemetry:
 
     @callback
     def close(self):
+        self.end_playback("stopped")
         for key in list(self.pending):
             self.finish(key, "stopped")
         self.detach_if_idle()

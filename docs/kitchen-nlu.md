@@ -19,6 +19,7 @@ Both options default to off on first installation and persist across restarts. S
 
 | Try saying | Local behaviour |
 | --- | --- |
+| "Play Private FM" or "Tune in to Private FM radio" | Looks for one exact saved station and plays it on this room's selected speaker. |
 | "What's five plus six?" or "Subtract four from ten" | Adds or subtracts in the requesting room. |
 | "What's 7 times 8?" or "Divide 15 by 4" | Multiplies or divides two numbers. |
 | "What is 12.5 percent of 240?" | Answers 30. |
@@ -79,4 +80,16 @@ The report lists up to eight completed or interrupted music calls per observed f
 - `catalog` and `advisor` measure uncached catalog fetches and name advice. `catalog_hits` counts cache hits.
 - `shuffle` includes checking the queue before a play. `play_media` covers the blocking Music Assistant service call. `control` tracks transport calls and `publish` measures the display update following those calls.
 
-Speaker startup can continue after Music Assistant returns. Check the native player's state history for later transitions. These timings cannot measure when audio reaches the listener.
+### Saved radio and speaker startup
+
+A simple play or tune request gets a library-only lookup with a 350 ms budget. An optional trailing "radio" or "station" is accepted. Missing, ambiguous, truncated and timed-out matches continue to the conversation agent before any write. A match replaces the queue without changing shuffle. While a local station is starting, another local station request gets a busy reply.
+
+Echo waits up to 150 ms for an immediate service failure before saying "OK." An early acknowledgement confirms receipt. A later service error or 25-second timeout triggers a warning on the requesting satellite if the room is still valid. The local row records the acknowledgement path in `total_ms`, with `early_ack` and a separate `outcome` that can change after the reply.
+
+For both local radio and observed tool playback, these offsets in milliseconds share the start of the room turn. They overlap, so do not sum them.
+
+- `request_ms` marks dispatch to Music Assistant and `accepted_ms` marks successful service return.
+- `playing_ms` marks a transition to playing or a changed media ID while already playing. The source is the first configured native speaker for the default player, or the selected player when no corresponding native speaker is known.
+- `restored_ms` marks a return to the saved volume during a ducking cycle. It can precede playback or be absent when no volume change was needed.
+
+The observer stops after 30 seconds, when replaced by another measured play in that room, or when local handling stops. State changes can also come from other controllers. These timings cannot measure when audio reaches the listener.

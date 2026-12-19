@@ -1,5 +1,12 @@
 # Changes
 
+## 0.24.0 - Faster saved radio requests and speaker startup timings
+
+- Say "Play Private FM" or "Tune in to Private FM radio" using a station saved in Music Assistant. Enabled Echo rooms check for a single exact library match and acknowledge it briefly while playback starts. Unclear requests continue to the conversation agent.
+- A failed playback call gets a spoken warning, including when it fails after the acknowledgement. Echo never resubmits an attempted playback command to the model.
+- The administrator's room report now separates the playback request, service return, speaker state and volume restoration. It stores no media names, URLs or speaker identifiers.
+- Restart Core after installation. Existing room and sensor access settings carry over. Music Assistant debug logging is optional and managed separately.
+
 ## 0.23.0 - Local arithmetic and music timings
 
 - Ask Echo Home for addition, subtraction, multiplication, division or a percentage of a number in any room with local NLU enabled. Decimal and negative numbers work too. Longer expressions, unsupported requests and division by zero continue to the conversation agent.
