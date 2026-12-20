@@ -24,11 +24,11 @@ All options default to off on first installation and persist across restarts. Se
 | "What's five plus six?" or "Subtract four from ten" | Adds or subtracts in the requesting room. |
 | "What's 7 times 8?" or "Divide 15 by 4" | Multiplies or divides two numbers. |
 | "What is 12.5 percent of 240?" | Answers 30. |
-| "Set a timer for one minute and thirty seconds" | Starts one timer on the requesting voice device, with a limit of 24 hours. |
+| "Set a timer for one minute and thirty seconds" or "Okay, set a timer for five minutes" | Starts one timer on the requesting voice device, with a limit of 24 hours. A leading "okay" or "OK" is accepted only before a timer start. |
 | "How long is left on the timer?" | Reports remaining time and whether the timer is paused. |
 | "Pause the timer" or "Resume my timer" | Checks the current state before changing it. |
 | "Add 30 seconds to the timer" or "Extend the timer by a minute" | Extends a running timer within the 24-hour limit. |
-| "Cancel the timer" | Cancels the single running or paused timer by ID. |
+| "Cancel the timer" or "Delete the timer" | Cancels the single running or paused timer by ID. |
 | "Give me another five minutes" or "Add ten minutes to the timer" after dismissal | Starts a fresh timer for the requested extra time. |
 | "Restart the timer" or "Set it again" | Reuses the recently finished duration once. |
 | "What's the weather tomorrow?", "Will it rain today?", "What's today's forecast?" or "Is it forecast to rain tomorrow?" | Uses the local daily forecast or precipitation probability. "Tonight's forecast" uses the night's hourly rows. |
@@ -37,6 +37,7 @@ All options default to off on first installation and persist across restarts. Se
 | "What's the living room temperature?" | Reads one matching Assist-exposed thermostat. |
 | "What's the temperature in here?" | Reads the requesting room's temperature. |
 | "How cold is it outside?" or "What does it feel like outside?" | Reads the outdoor or apparent temperature in Celsius. |
+| "What's the hot water temperature?" or "How hot is the hot water?" | Reads the cylinder's current temperature (`current_temperature` of `water_heater.dhw_controller`) in Celsius. Whether the hot water is on, the boost and the target temperature continue to Echo Home. |
 | "How much power are we using?" or "How much solar are we generating?" | Reports current watts. Solar requires all four inputs. |
 | "Are we importing or exporting?" | Reports grid direction and watts. |
 | "How full is the home battery?" or "Is the battery charging?" | Reports percentage or power flow. The pilot describes up to 100 W in either direction as idle. |
@@ -73,6 +74,7 @@ A miss, an ambiguity, a match of a different kind (such as a saved station for a
 By default, readings require Assist exposure. The kitchen temperature then comes from `climate.kitchen`. Set `kitchen_household_readings` to true only to allow kitchen voice answers from these sensors even when they are hidden from Assist. Omitting the field turns this extra access off.
 
 - `sensor.kitchen_current_temperature`, `sensor.met_office_weoley_castle_temperature` and `sensor.accuweather_home_realfeel_temperature`
+- `water_heater.dhw_controller`, for its current temperature only
 - `sensor.alphaess_house_load_local`, `sensor.alphaess_power_grid`, `sensor.alphaess_power_battery` and `sensor.alphaess_soc_battery`
 - `sensor.alphaess_pv1_power` through `sensor.alphaess_pv4_power`
 

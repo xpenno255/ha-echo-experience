@@ -1,5 +1,11 @@
 # Changes
 
+## 0.26.0 - Local hot water temperature and two more timer phrasings
+
+- Ask "What's the hot water temperature?" or "How hot is the hot water?" in any room with local NLU enabled. The answer is the cylinder's current temperature from `water_heater.dhw_controller`, which must be exposed to Assist or covered by the kitchen readings setting. Whether the hot water is on, the boost, the target temperature and any missing, non-Celsius or implausible reading continue to the conversation agent.
+- "Delete the timer" now cancels the timer like "Cancel the timer", with the same checks. "Okay, set a timer for five minutes" starts a timer; a leading "okay" is accepted only there.
+- Restart Core after installing. Existing room and sensor access settings carry over.
+
 ## 0.25.0 - Local forecasts for parts of the day, and a wake word heard one letter short
 
 - Ask "What's today's forecast?", "Is it forecast to rain tomorrow?", "Will it rain this afternoon?", "What's the weather tonight?" or "Will it rain on Saturday?" in any room with local NLU enabled. Parts of the day use the hourly forecast for the hours still to come; a weekday uses that day's own forecast. A period that has ended, a day beyond the forecast and any missing value continue to the conversation agent.

@@ -44,7 +44,10 @@ CHARGE = "sensor.alphaess_soc_battery"
 KITCHEN = "sensor.kitchen_current_temperature"
 OUTSIDE = "sensor.met_office_weoley_castle_temperature"
 FEELS = "sensor.accuweather_home_realfeel_temperature"
-READINGS = frozenset((LOAD, GRID, BATTERY, CHARGE, KITCHEN, OUTSIDE, FEELS, *PV))
+# The cylinder: its current_temperature attribute, never the target (temperature) or the mode (state). The only
+# hot water entity exposed to Assist, and the one Echo Home's prompt answers from.
+HOT_WATER = "water_heater.dhw_controller"
+READINGS = frozenset((LOAD, GRID, BATTERY, CHARGE, KITCHEN, OUTSIDE, FEELS, HOT_WATER, *PV))
 WHAT = r"(?:what is|what's|tell me) (?:the )?"
 TIMER = r"(?:the |my )?timer"
 REPEAT_WINDOW = 120
@@ -93,15 +96,17 @@ def timer_request(words):
         words,
     ):
         return "timer.status", None
-    if m := re.fullmatch(rf"(cancel|stop|pause|resume|unpause) {TIMER}", words):
-        op = {"stop": "cancel", "unpause": "resume"}.get(m[1], m[1])
+    if m := re.fullmatch(rf"(cancel|delete|stop|pause|resume|unpause) {TIMER}", words):
+        op = {"stop": "cancel", "delete": "cancel", "unpause": "resume"}.get(m[1], m[1])
         return "timer." + op, None
     if m := re.fullmatch(
         rf"add (?:another )?(.+?) (?:to|on) {TIMER}|extend {TIMER} by (.+)", words
     ):
         return "timer.add", span_seconds(m[1] or m[2])
+    # A start may follow a spoken "okay" (as stop_route.STOP_LEAD allows before a stop); nothing else does.
     if m := re.fullmatch(
-        r"(?:set|start) (?:a |an )?(?:timer for (.+)|(.+) timer(?: up)?)", words
+        r"(?:ok(?:ay)?[,.]? )?(?:set|start) (?:a |an )?(?:timer for (.+)|(.+) timer(?: up)?)",
+        words,
     ):
         return "timer.start", span_seconds(m[1] or m[2])
     return None
@@ -249,6 +254,8 @@ def weather_answer(forecast, focus, period):
 HOUSEHOLD = {
     "temperature.outside": rf"{WHAT}(?:current )?(?:outside temperature|outdoor temperature|temperature outside)|how (?:warm|cold|hot) is it outside",
     "temperature.feels_like": rf"{WHAT}(?:real ?feel|real field|feels? like|apparent) temperature(?: outside)?|what does it feel like outside|what's it feel like outside",
+    # How hot the water is now. Whether it is on, the boost and what it is set to stay with the model.
+    "temperature.hot_water": rf"{WHAT}(?:current )?(?:hot water temperature|temperature of the hot water)|what temperature is the hot water|how (?:hot|warm) is the hot water",
     "battery.status": (
         rf"{WHAT}(?:current )?(?:home |house )?battery (?:charge|level|percentage|state of charge)"
         rf"|{WHAT}(?:current )?(?:charge|level) of the home battery"
@@ -888,6 +895,17 @@ class RoomPilot:
             return (
                 f"It feels like {number(FEELS, '\u00b0C'):g} degrees Celsius outside."
             )
+        if kind == "temperature.hot_water":
+            attrs = state(HOT_WATER).attributes
+            raw = attrs["current_temperature"]
+            # True would read as 1 degree, and a sensor's error value as a temperature: only a number a
+            # cylinder of water can be at is spoken.
+            if isinstance(raw, bool) or attrs.get("temperature_unit") != "\u00b0C":
+                raise Defer("invalid_reading")
+            temp = float(raw)
+            if not 0 <= temp <= 100:
+                raise Defer("invalid_reading")
+            return f"The hot water is {temp:g} degrees Celsius."
         if kind == "battery.status":
             charge = number(CHARGE, "%")
             if 0 <= charge <= 100:

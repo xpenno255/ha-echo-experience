@@ -383,6 +383,130 @@ class PilotTests(IsolatedAsyncioTestCase):
         self.assertNotIn("1210 watts", str(self.pilot.telemetry.recent(256)))
         self.r.execute.assert_not_awaited()
 
+    def water(self, current, unit="°C", state="auto"):
+        self.states[nlu.HOT_WATER] = NS(
+            state=state,
+            attributes={
+                "current_temperature": current,
+                "temperature": 55.0,
+                "temperature_unit": unit,
+                "friendly_name": "Domestic Hot Water",
+            },
+        )
+
+    async def test_hot_water_temperature_is_the_cylinder_reading(self):
+        self.water(47.5)
+        for question in (
+            "What's the hot water temperature?",
+            "What is the hot water temperature",
+            "Alexa, what's the current hot water temperature?",
+            "How hot is the hot water?",
+            "How warm is the hot water?",
+            "What temperature is the hot water?",
+        ):
+            self.assertEqual(
+                await self.say(question), "The hot water is 47.5 degrees Celsius.", question
+            )
+            self.assertEqual(self.pilot.last["intent"], "temperature.hot_water")
+        # The target, the boost, whether it is on, and any other water go to the model unread.
+        for question in (
+            "What's the hot water set to?",
+            "What's the hot water target temperature?",
+            "Is the hot water on?",
+            "Is the hot water boost on?",
+            "Boost the hot water",
+            "Turn on the hot water",
+            "What's the water temperature?",
+            "How hot is the water?",
+            "How warm is the water?",
+            "How hot is the water outside?",
+            "What's the hot water temperature in the bathroom?",
+        ):
+            self.assertIsNone(nlu.recognize(question), question)
+        self.assertNotIn("47.5", str(self.pilot.telemetry.recent(256)))
+        self.r.execute.assert_not_awaited()
+
+    async def test_hot_water_bad_readings_and_access_defer(self):
+        question = "What's the hot water temperature?"
+        for current, unit, state in (
+            (None, "°C", "auto"),
+            ("nan", "°C", "auto"),
+            (float("inf"), "°C", "auto"),
+            ("warm", "°C", "auto"),
+            (True, "°C", "auto"),
+            (False, "°C", "auto"),
+            (-127, "°C", "auto"),
+            (150, "°C", "auto"),
+            (47.5, "°F", "auto"),
+            (47.5, None, "auto"),
+            (47.5, "°C", "unavailable"),
+            (47.5, "°C", "unknown"),
+        ):
+            self.water(current, unit, state)
+            self.assertIsNone(await self.say(question), (current, unit, state))
+            self.assertEqual(self.pilot.last["route"], "fallback")
+        del self.states[nlu.HOT_WATER]
+        self.assertIsNone(await self.say(question))
+        self.water(47.5)
+        del self.states[nlu.HOT_WATER].attributes["current_temperature"]
+        self.assertIsNone(await self.say(question))
+        # Hidden from Assist: only the kitchen's household readings switch may read it.
+        self.water(47.5)
+        self.expose.return_value = False
+        self.assertIsNone(await self.say(question))
+        self.assertEqual(self.pilot.telemetry.recent(1)[0]["reason"], "not_exposed")
+        self.pilot.household_readings = True
+        self.assertIn("47.5 degrees", await self.say(question))
+        self.hass.auth.async_get_user.return_value = NS(
+            permissions=NS(check_entity=lambda e, policy: e != nlu.HOT_WATER)
+        )
+        self.assertIsNone(await self.say(question, user="restricted"))
+        self.assertEqual(self.pilot.telemetry.recent(1)[0]["reason"], "permission")
+
+    async def test_delete_cancels_like_cancel(self):
+        for phrase in ("delete the timer", "Delete my timer.", "Alexa, delete timer"):
+            self.assertEqual(nlu.recognize(phrase), ("timer.cancel", None), phrase)
+        for phrase in ("delete all timers", "delete my pasta timer", "delete the timer and turn on the lights"):
+            self.assertIsNone(nlu.recognize(phrase), phrase)
+        timer = {"id": "t", "seconds_left": 80, "total_seconds": 120, "is_active": True}
+        self.r.timers = lambda p: [timer]
+        # The same checks as cancel: a ringing alarm or a second timer go to the existing handlers.
+        self.r.ringing_timers = lambda p: [{"id": "ringing"}]
+        self.assertIsNone(await self.say("Delete the timer"))
+        self.r.ringing_timers = lambda p: []
+        self.r.timers = lambda p: [timer, dict(timer, id="other")]
+        self.assertIsNone(await self.say("Delete the timer"))
+        self.r.execute.assert_not_awaited()
+        self.r.timers = lambda p: [timer]
+        self.r.execute.return_value = {"status": "completed", "timers": [], "ringing": []}
+        self.assertEqual(await self.say("Delete the timer"), "Timer cancelled.")
+        self.assertEqual(
+            self.r.execute.call_args.args[2], {"operation": "cancel", "timer_id": "t"}
+        )
+
+    async def test_okay_before_a_timer_start_only(self):
+        for phrase, seconds in (
+            ("Okay, set a timer for five minutes.", 300),
+            ("OK set a 10 minute timer", 600),
+            ("okay. start a timer for 1 minute", 60),
+        ):
+            self.assertEqual(nlu.recognize(phrase), ("timer.start", seconds), phrase)
+        for phrase in (
+            "okay",
+            "okay cancel the timer",
+            "okay delete the timer",
+            "okay what time is it",
+            "okay okay set a timer for five minutes",
+            "okay turn on the lights",
+        ):
+            self.assertIsNone(nlu.recognize(phrase), phrase)
+        self.assertIsNone(await self.say("Okay, set a timer."))
+        self.r.execute.assert_not_awaited()
+        self.assertEqual(await self.say("Okay, set a timer for five minutes."), "Timer set for 5 minutes.")
+        self.assertEqual(
+            self.r.execute.call_args.args[2], {"operation": "start", "seconds": 300}
+        )
+
     async def test_cross_room_requires_one_exposed_readable_thermostat(self):
         self.pilot.household_readings = True
         thermostat = NS(
