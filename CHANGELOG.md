@@ -1,5 +1,11 @@
 # Changes
 
+## 0.28.1 - "The room lights" in a room called "... room"
+
+- "Turn on the room lights" heard by a voice device in the living room now switches the living room lights, the same as "turn on the lights". Speech recognition can drop the first word of "living room lights" when someone else keeps talking after the request, which previously ended in "The action failed. Say which room". The same applies to any area whose name ends in "room", to "off", and to "Are the room lights on?".
+- In every other room "the room lights" still names no room: nothing is switched and the answer asks for the room.
+- Restart Core after installing. No settings change.
+
 ## 0.28.0 - Volume levels, amounts, a volume limit and mute
 
 - Say a level to a relay input ("Set the volume to 30", "Volume 50 percent", "Set to 30%", "Half volume") and the room's speakers are all set to that level without the language model. A number is a percentage as the Sonos app shows it, so "volume 5" is 5 percent. "Turn it up by 10" moves 10 points, "a lot louder" or "much quieter" moves three steps, and "turn the music right down" goes to 0.

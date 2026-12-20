@@ -1227,6 +1227,37 @@ class RoomTests(ListBase):
         self.assertEqual(self.r.assist_power.await_count, 8)
         self.assertEqual(self.r.pilot.counts["direct"], 0)
 
+    async def test_room_lights_mean_a_room_called_room(self):
+        # 20 December 2026: "turn on the living room lights" reached the living room Dot as "the room lights".
+        said = (
+            ("Alexa, turn on the room lights.", "on"),
+            ("Turn the room lights off", "off"),
+            ("Switch off room lights please", "off"),
+        )
+        living = self.dots["living_room"]
+        for phrase, action in said:
+            self.assertEqual(await self.say(phrase, "living_room"), "OK.", phrase)
+            route = self.r.assist_power.call_args.kwargs["pilot_route"]
+            self.assertEqual(
+                (route.area, route.entity, route.action, route.override),
+                ("living_room", "light.living_room", action, True),
+            )
+            # The model's tool takes the same reading when the request reaches it instead.
+            self.assertEqual(self.r.assist_route(living, "esp-living_room", phrase), route)
+        self.assertIn("living room", await self.say("Are the room lights on?", "living_room"))
+        self.assertEqual(self.r.assist_power.await_count, 3)
+        # Anywhere else the words name no room: nothing is switched, there or in the living room.
+        for area in ("bedroom", "study", "studio"):
+            for phrase, _ in said:
+                self.assertIsNone(await self.say(phrase, area), (area, phrase))
+                with self.assertRaisesRegex(ValueError, "Name one exposed device or its room"):
+                    self.r.assist_route(self.dots[area], "esp-" + area, phrase)
+            self.assertIsNone(await self.say("Are the room lights on?", area))
+        # A different word in front of "room" is never taken for this room.
+        for phrase in ("Turn on the bedroom lights", "Turn on the room light switch", "Turn on the spare room lights"):
+            self.assertNotEqual(await self.say(phrase, "living_room"), "OK.", phrase)
+        self.assertEqual(self.r.assist_power.await_count, 3)
+
     async def test_unassigned_stale_and_denied(self):
         for room in ("spare", "unknown"):
             self.assertIsNone(await self.say("Which room am I in?", room))

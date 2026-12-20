@@ -300,7 +300,9 @@ def recognize(text, room="kitchen", music=False):
     if words in ("what room am i in", "which room am i in"):
         return "room.identify", None
     local = re.escape(room)
-    light = rf"(?:{local} lights|lights(?: here| in here| in this room| in (?:the )?{local})?)"
+    # "The room lights" counts as this room only where the room is called "... room" (see assist.resolve).
+    own = "|room lights" if room.endswith(" room") else ""
+    light = rf"(?:{local} lights|lights(?: here| in here| in this room| in (?:the )?{local})?{own})"
     if re.fullmatch(rf"are (?:the )?{light} (?:on|off)", words):
         return "device.status", None
     # "What's today's forecast?": the day named in the possessive, nothing after it.

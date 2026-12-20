@@ -79,6 +79,11 @@ def resolve(runtime, local, text, exposed, *, brightness=None, requested=None, l
         if not local:
             raise ValueError('Name a room for the lights.')
         light_rooms.add(local)
+    # "The room lights" heard in the living room: its name arrived one word short, and read literally the
+    # words mean this room as well. In a room not called "... room" they name no room and stay unresolved.
+    if target in ('room lights', 'room light') and any(
+            room == local and label.endswith(' room') for room, label in rooms):
+        light_rooms.add(local)
     for room, label in rooms:
         if target in (f'{label} lights', f'{label} light', f'lights in {label}', f'lights in the {label}',
                       f'lights for {label}', f'lights for the {label}'):

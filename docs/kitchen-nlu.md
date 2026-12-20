@@ -43,7 +43,7 @@ All options default to off on first installation and persist across restarts. Se
 | "Are we importing or exporting?" | Reports grid direction and watts. |
 | "How full is the home battery?" or "Is the battery charging?" | Reports percentage or power flow. The pilot describes up to 100 W in either direction as idle. |
 | "What time is it?", "What is five miles in kilometres?" or "Are the kitchen lights on?" | Uses the existing local answers. |
-| "Turn on the lights" or name the current room | Uses the local room controller and permission checks. Cross-room commands continue to Echo Home. |
+| "Turn on the lights" or name the current room | Uses the local room controller and permission checks. Cross-room commands continue to Echo Home. In a room whose name ends in "room", "the room lights" means that room too. |
 | "Why is the sky blue?" | Continues to the usual language model. |
 
 Local arithmetic accepts a single operation on unitless numbers. Use figures with up to 12 integer digits or English number words through 999, with up to six decimal places. Rounded results start with "About". Multi-step expressions, division by zero and values outside the supported range continue to Echo Home.
