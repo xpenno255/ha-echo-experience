@@ -1,0 +1,846 @@
+{
+".5 plus .5": {
+"bedroom": [
+"arithmetic",
+"'1.'"
+],
+"kitchen": [
+"arithmetic",
+"'1.'"
+]
+},
+"2 × 8": {
+"bedroom": [
+"arithmetic",
+"'16.'"
+],
+"kitchen": [
+"arithmetic",
+"'16.'"
+]
+},
+"Add 30 seconds to the timer": {
+"bedroom": [
+"timer.add",
+"30"
+],
+"kitchen": [
+"timer.add",
+"30"
+]
+},
+"Add another ten minutes": {
+"bedroom": [
+"timer.more",
+"600"
+],
+"kitchen": [
+"timer.more",
+"600"
+]
+},
+"Add ten minutes to timer": {
+"bedroom": [
+"timer.add",
+"600"
+],
+"kitchen": [
+"timer.add",
+"600"
+]
+},
+"Alexa, are the kitchen lights on?": {
+"kitchen": [
+"device.status",
+"None"
+]
+},
+"Alexa, play Private FM please.": {
+"bedroom": [
+"radio.play",
+"'private fm'"
+],
+"kitchen": [
+"radio.play",
+"'private fm'"
+]
+},
+"Alexa, turn on the kitchen lights.": {
+"kitchen": [
+"light.power",
+"'on'"
+]
+},
+"Alexa, what's five plus six?": {
+"bedroom": [
+"arithmetic",
+"'11.'"
+],
+"kitchen": [
+"arithmetic",
+"'11.'"
+]
+},
+"Are the lights on?": {
+"bedroom": [
+"device.status",
+"None"
+],
+"kitchen": [
+"device.status",
+"None"
+]
+},
+"Are we importing or exporting?": {
+"bedroom": [
+"energy.grid",
+"None"
+],
+"kitchen": [
+"energy.grid",
+"None"
+]
+},
+"Are we importing?": {
+"bedroom": [
+"energy.grid",
+"None"
+],
+"kitchen": [
+"energy.grid",
+"None"
+]
+},
+"Calculate 0.1+0.2": {
+"bedroom": [
+"arithmetic",
+"'0.3.'"
+],
+"kitchen": [
+"arithmetic",
+"'0.3.'"
+]
+},
+"Calculate 7 / 3": {
+"bedroom": [
+"arithmetic",
+"'About 2.333333.'"
+],
+"kitchen": [
+"arithmetic",
+"'About 2.333333.'"
+]
+},
+"Can you add twelve and twenty one please?": {
+"bedroom": [
+"arithmetic",
+"'33.'"
+],
+"kitchen": [
+"arithmetic",
+"'33.'"
+]
+},
+"Cancel the timer": {
+"bedroom": [
+"timer.cancel",
+"None"
+],
+"kitchen": [
+"timer.cancel",
+"None"
+]
+},
+"Convert 20 degrees Celsius to Fahrenheit": {
+"bedroom": [
+"unit.convert",
+"{'value': 20.0, 'from_unit': '°C', 'to_unit': '°F', 'result': 68.0, 'equation': '20 °C = 68 °F'}"
+],
+"kitchen": [
+"unit.convert",
+"{'value': 20.0, 'from_unit': '°C', 'to_unit': '°F', 'result': 68.0, 'equation': '20 °C = 68 °F'}"
+]
+},
+"Divide 7 by 2": {
+"bedroom": [
+"arithmetic",
+"'3.5.'"
+],
+"kitchen": [
+"arithmetic",
+"'3.5.'"
+]
+},
+"Extend the timer by a minute": {
+"bedroom": [
+"timer.add",
+"60"
+],
+"kitchen": [
+"timer.add",
+"60"
+]
+},
+"Give me another ten minutes": {
+"bedroom": [
+"timer.more",
+"600"
+],
+"kitchen": [
+"timer.more",
+"600"
+]
+},
+"Give me another three minutes": {
+"bedroom": [
+"timer.more",
+"180"
+],
+"kitchen": [
+"timer.more",
+"180"
+]
+},
+"How full is the home battery?": {
+"bedroom": [
+"battery.status",
+"None"
+],
+"kitchen": [
+"battery.status",
+"None"
+]
+},
+"How long is left on the timer?": {
+"bedroom": [
+"timer.status",
+"None"
+],
+"kitchen": [
+"timer.status",
+"None"
+]
+},
+"How much battery is left?": {
+"bedroom": [
+"battery.status",
+"None"
+],
+"kitchen": [
+"battery.status",
+"None"
+]
+},
+"How much electricity are we importing?": {
+"bedroom": [
+"energy.grid",
+"None"
+],
+"kitchen": [
+"energy.grid",
+"None"
+]
+},
+"How much electricity are we using?": {
+"bedroom": [
+"energy.load",
+"None"
+],
+"kitchen": [
+"energy.load",
+"None"
+]
+},
+"How much is negative three times minus four?": {
+"bedroom": [
+"arithmetic",
+"'12.'"
+],
+"kitchen": [
+"arithmetic",
+"'12.'"
+]
+},
+"How much power is the house using right now?": {
+"bedroom": [
+"energy.load",
+"None"
+],
+"kitchen": [
+"energy.load",
+"None"
+]
+},
+"How much solar power are we generating?": {
+"bedroom": [
+"energy.solar",
+"None"
+],
+"kitchen": [
+"energy.solar",
+"None"
+]
+},
+"How much time is remaining on the timer?": {
+"bedroom": [
+"timer.status",
+"None"
+],
+"kitchen": [
+"timer.status",
+"None"
+]
+},
+"How warm is it in the living room?": {
+"bedroom": [
+"temperature.other",
+"'living room'"
+],
+"kitchen": [
+"temperature.other",
+"'living room'"
+]
+},
+"Is it going to rain today?": {
+"bedroom": [
+"weather.rain",
+"'today'"
+],
+"kitchen": [
+"weather.rain",
+"'today'"
+]
+},
+"Is the battery charging?": {
+"bedroom": [
+"energy.battery",
+"None"
+],
+"kitchen": [
+"energy.battery",
+"None"
+]
+},
+"Is the home battery discharging?": {
+"bedroom": [
+"energy.battery",
+"None"
+],
+"kitchen": [
+"energy.battery",
+"None"
+]
+},
+"Pause my timer": {
+"bedroom": [
+"timer.pause",
+"None"
+],
+"kitchen": [
+"timer.pause",
+"None"
+]
+},
+"Pause the timer": {
+"bedroom": [
+"timer.pause",
+"None"
+],
+"kitchen": [
+"timer.pause",
+"None"
+]
+},
+"Restart the timer": {
+"bedroom": [
+"timer.repeat",
+"None"
+],
+"kitchen": [
+"timer.repeat",
+"None"
+]
+},
+"Resume the timer": {
+"bedroom": [
+"timer.resume",
+"None"
+],
+"kitchen": [
+"timer.resume",
+"None"
+]
+},
+"Set a ten minute timer up": {
+"bedroom": [
+"timer.start",
+"600"
+],
+"kitchen": [
+"timer.start",
+"600"
+]
+},
+"Set a timer for 30 seconds": {
+"bedroom": [
+"timer.start",
+"30"
+],
+"kitchen": [
+"timer.start",
+"30"
+]
+},
+"Set a timer for a minute": {
+"bedroom": [
+"timer.start",
+"60"
+],
+"kitchen": [
+"timer.start",
+"60"
+]
+},
+"Set a timer for a minute and thirty seconds": {
+"bedroom": [
+"timer.start",
+"90"
+],
+"kitchen": [
+"timer.start",
+"90"
+]
+},
+"Set a two minute timer": {
+"bedroom": [
+"timer.start",
+"120"
+],
+"kitchen": [
+"timer.start",
+"120"
+]
+},
+"Set it again": {
+"bedroom": [
+"timer.repeat",
+"None"
+],
+"kitchen": [
+"timer.repeat",
+"None"
+]
+},
+"Start a five-minute timer": {
+"bedroom": [
+"timer.start",
+"300"
+],
+"kitchen": [
+"timer.start",
+"300"
+]
+},
+"Subtract five from three": {
+"bedroom": [
+"arithmetic",
+"'-2.'"
+],
+"kitchen": [
+"arithmetic",
+"'-2.'"
+]
+},
+"Ten percent of 150": {
+"bedroom": [
+"arithmetic",
+"'15.'"
+],
+"kitchen": [
+"arithmetic",
+"'15.'"
+]
+},
+"Three divided by eight": {
+"bedroom": [
+"arithmetic",
+"'0.375.'"
+],
+"kitchen": [
+"arithmetic",
+"'0.375.'"
+]
+},
+"Turn on the kitchen lights": {
+"kitchen": [
+"light.power",
+"'on'"
+]
+},
+"Turn on the lights": {
+"bedroom": [
+"light.power",
+"'on'"
+],
+"kitchen": [
+"light.power",
+"'on'"
+]
+},
+"What does 10 multiplied by eight equal?": {
+"bedroom": [
+"arithmetic",
+"'80.'"
+],
+"kitchen": [
+"arithmetic",
+"'80.'"
+]
+},
+"What does it feel like outside?": {
+"bedroom": [
+"temperature.feels_like",
+"None"
+],
+"kitchen": [
+"temperature.feels_like",
+"None"
+]
+},
+"What is -6 plus 6?": {
+"bedroom": [
+"arithmetic",
+"'0.'"
+],
+"kitchen": [
+"arithmetic",
+"'0.'"
+]
+},
+"What is 12.5% of 240?": {
+"bedroom": [
+"arithmetic",
+"'30.'"
+],
+"kitchen": [
+"arithmetic",
+"'30.'"
+]
+},
+"What is five miles in kilometres?": {
+"bedroom": [
+"unit.convert",
+"{'value': 5.0, 'from_unit': 'mi', 'to_unit': 'km', 'result': 8.04672, 'equation': '5 mi = 8.0467 km'}"
+],
+"kitchen": [
+"unit.convert",
+"{'value': 5.0, 'from_unit': 'mi', 'to_unit': 'km', 'result': 8.04672, 'equation': '5 mi = 8.0467 km'}"
+]
+},
+"What time is it?": {
+"bedroom": [
+"clock",
+"None"
+],
+"kitchen": [
+"clock",
+"None"
+]
+},
+"What's 50-12?": {
+"bedroom": [
+"arithmetic",
+"'38.'"
+],
+"kitchen": [
+"arithmetic",
+"'38.'"
+]
+},
+"What's 7x8?": {
+"bedroom": [
+"arithmetic",
+"'56.'"
+],
+"kitchen": [
+"arithmetic",
+"'56.'"
+]
+},
+"What's one hundred and twenty-three minus 43?": {
+"bedroom": [
+"arithmetic",
+"'80.'"
+],
+"kitchen": [
+"arithmetic",
+"'80.'"
+]
+},
+"What's six times seven?": {
+"bedroom": [
+"arithmetic",
+"'42.'"
+],
+"kitchen": [
+"arithmetic",
+"'42.'"
+]
+},
+"What's the current home battery charge?": {
+"bedroom": [
+"battery.status",
+"None"
+],
+"kitchen": [
+"battery.status",
+"None"
+]
+},
+"What's the forecast for tomorrow?": {
+"bedroom": [
+"weather.forecast",
+"'tomorrow'"
+],
+"kitchen": [
+"weather.forecast",
+"'tomorrow'"
+]
+},
+"What's the highest temperature tomorrow?": {
+"bedroom": [
+"weather.high",
+"'tomorrow'"
+],
+"kitchen": [
+"weather.high",
+"'tomorrow'"
+]
+},
+"What's the kitchen temperature?": {
+"bedroom": [
+"temperature.other",
+"'kitchen'"
+],
+"kitchen": [
+"temperature.room",
+"None"
+]
+},
+"What's the living room temperature?": {
+"bedroom": [
+"temperature.other",
+"'living room'"
+],
+"kitchen": [
+"temperature.other",
+"'living room'"
+]
+},
+"What's the outside temperature?": {
+"bedroom": [
+"temperature.outside",
+"None"
+],
+"kitchen": [
+"temperature.outside",
+"None"
+]
+},
+"What's the study temperature?": {
+"bedroom": [
+"temperature.other",
+"'study'"
+],
+"kitchen": [
+"temperature.other",
+"'study'"
+]
+},
+"What's the temperature in here?": {
+"bedroom": [
+"temperature.room",
+"None"
+],
+"kitchen": [
+"temperature.room",
+"None"
+]
+},
+"What's the temperature in the bedroom?": {
+"bedroom": [
+"temperature.room",
+"None"
+],
+"kitchen": [
+"temperature.other",
+"'bedroom'"
+]
+},
+"What's the temperature in the kitchen?": {
+"bedroom": [
+"temperature.other",
+"'kitchen'"
+],
+"kitchen": [
+"temperature.room",
+"None"
+]
+},
+"What's the weather today?": {
+"bedroom": [
+"weather.forecast",
+"'today'"
+],
+"kitchen": [
+"weather.forecast",
+"'today'"
+]
+},
+"What's the weather tomorrow?": {
+"bedroom": [
+"weather.forecast",
+"'tomorrow'"
+],
+"kitchen": [
+"weather.forecast",
+"'tomorrow'"
+]
+},
+"What's twenty-five per cent of eighty?": {
+"bedroom": [
+"arithmetic",
+"'20.'"
+],
+"kitchen": [
+"arithmetic",
+"'20.'"
+]
+},
+"Which room am I in?": {
+"bedroom": [
+"room.identify",
+"None"
+],
+"kitchen": [
+"room.identify",
+"None"
+]
+},
+"Will it rain today?": {
+"bedroom": [
+"weather.rain",
+"'today'"
+],
+"kitchen": [
+"weather.rain",
+"'today'"
+]
+},
+"add 30 seconds to the timer": {
+"bedroom": [
+"timer.add",
+"30"
+],
+"kitchen": [
+"timer.add",
+"30"
+]
+},
+"add one second to the timer": {
+"bedroom": [
+"timer.add",
+"1"
+],
+"kitchen": [
+"timer.add",
+"1"
+]
+},
+"cancel the timer": {
+"bedroom": [
+"timer.cancel",
+"None"
+],
+"kitchen": [
+"timer.cancel",
+"None"
+]
+},
+"extend the timer by a minute": {
+"bedroom": [
+"timer.add",
+"60"
+],
+"kitchen": [
+"timer.add",
+"60"
+]
+},
+"multiply zero point five by 6": {
+"bedroom": [
+"arithmetic",
+"'3.'"
+],
+"kitchen": [
+"arithmetic",
+"'3.'"
+]
+},
+"pause the timer": {
+"bedroom": [
+"timer.pause",
+"None"
+],
+"kitchen": [
+"timer.pause",
+"None"
+]
+},
+"play Private FM": {
+"bedroom": [
+"radio.play",
+"'private fm'"
+],
+"kitchen": [
+"radio.play",
+"'private fm'"
+]
+},
+"resume the timer": {
+"bedroom": [
+"timer.resume",
+"None"
+],
+"kitchen": [
+"timer.resume",
+"None"
+]
+},
+"set a twenty-five-minute timer": {
+"bedroom": [
+"timer.start",
+"1500"
+],
+"kitchen": [
+"timer.start",
+"1500"
+]
+},
+"tune in to Private FM radio": {
+"bedroom": [
+"radio.play",
+"'private fm radio'"
+],
+"kitchen": [
+"radio.play",
+"'private fm radio'"
+]
+},
+"turn on the bedroom lights": {
+"bedroom": [
+"light.power",
+"'on'"
+]
+}
+}

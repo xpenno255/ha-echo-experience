@@ -453,6 +453,220 @@ class PilotTests(IsolatedAsyncioTestCase):
         self.assertIsNone(await self.say("What's the weather in New York?"))
         self.r.forecast.assert_not_awaited()
 
+    def test_weather_period_grammar(self):
+        cases = {
+            "What's the weather this afternoon?": ("weather.forecast", "this afternoon"),
+            "What's the forecast for this morning": ("weather.forecast", "this morning"),
+            "How's the weather this evening": ("weather.forecast", "this evening"),
+            "Will it rain tonight?": ("weather.rain", "tonight"),
+            "Is it going to rain later": ("weather.rain", "later"),
+            "Is it going to rain later today?": ("weather.rain", "later"),
+            "What's the chance of rain tomorrow afternoon": ("weather.rain", "tomorrow afternoon"),
+            "What's the high tomorrow morning": ("weather.high", "tomorrow morning"),
+            "What's the weather like tomorrow evening": ("weather.forecast", "tomorrow evening"),
+            "Will it rain tomorrow night": ("weather.rain", "tomorrow night"),
+            "What's the weather like on Saturday?": ("weather.forecast", "saturday"),
+            "Will it rain Friday": ("weather.rain", "friday"),
+            "What's the highest temperature for Sunday": ("weather.high", "sunday"),
+            "What's the weather like?": ("weather.forecast", "today"),
+            "Will it rain tomorrow?": ("weather.rain", "tomorrow"),
+            "What's today's forecast?": ("weather.forecast", "today"),
+            "What is tomorrow's weather like": ("weather.forecast", "tomorrow"),
+            "What's tonight's weather forecast": ("weather.forecast", "tonight"),
+            "Is it forecast to rain today?": ("weather.rain", "today"),
+            "Is it expected to rain this afternoon": ("weather.rain", "this afternoon"),
+        }
+        for text, expected in cases.items():
+            self.assertEqual(nlu.recognize(text), expected, text)
+        for text in (
+            "what's the weather like in Paris",
+            "will it rain at 3",
+            "should I take an umbrella tomorrow or Friday",
+            "will it rain tomorrow or Friday",
+            "what's the weather this weekend",
+            "what's the weather on Saturday and Sunday",
+            "will it rain later this week",
+            "what's the weather tonight in London",
+            "will it rain next Saturday",
+            "what's the weather on Saturday morning",
+            "what's today's date",
+            "what's today's forecast for London",
+            "is it forecast to snow today",
+            "what's saturday's forecast",
+        ):
+            self.assertIsNone(nlu.recognize(text), text)
+
+    def hourly(self, now, values):
+        """values: {local hour offset from midnight of now's day: (temp, condition, rain)}"""
+        midnight = nlu.dt.start_of_local_day(now)
+        return [
+            {
+                "datetime": (midnight + timedelta(hours=h)).isoformat(),
+                "temperature": t,
+                "condition": c,
+                "precipitation_probability": r,
+            }
+            for h, (t, c, r) in sorted(values.items())
+        ]
+
+    def frozen(self, now, hourly=None, daily=None):
+        self.p["weather"] = "weather.home"
+        self.states["weather.home"] = NS(state="cloudy")
+        self.r.forecast = AsyncMock(
+            return_value={
+                "temperature_unit": "°C",
+                "hourly": hourly or [],
+                "daily": daily or [],
+            }
+        )
+        return self.r.forecast.return_value
+
+    async def test_weather_day_parts_from_hourly_rows(self):
+        from datetime import datetime
+
+        # Wednesday 16 December 2026, 10:30 local.
+        now = datetime(2026, 12, 16, 10, 30, tzinfo=nlu.dt.get_default_time_zone())
+        values = {h: (5, "rainy", 5) for h in range(0, 54)}
+        values.update({12: (7, "cloudy", 10), 13: (9, "cloudy", 40), 14: (8, "rainy", 20),
+                       15: (6, "cloudy", 0), 16: (6, "partlycloudy", 0), 17: (4, "cloudy", 0)})
+        values.update({h: (h - 16, "clear-night", 30) for h in range(18, 30)})
+        values.update({h: (h - 30, "sunny", 15) for h in range(30, 36)})
+        data = self.frozen(now, self.hourly(now, values))
+        self.enterContext(patch.object(nlu.dt, "now", return_value=now))
+        self.assertEqual(await self.say("Will it rain this afternoon?"),
+                         "There's up to a 40 percent chance of precipitation this afternoon.")
+        self.assertEqual(await self.say("What's the weather this afternoon?"),
+                         "This afternoon looks cloudy, with a high of 9 degrees Celsius.")
+        self.assertEqual(await self.say("What's the high tonight?"),
+                         "The forecast high tonight is 13 degrees Celsius.")
+        self.assertEqual(await self.say("How's the weather tonight"),
+                         "Tonight looks clear, with a high of 13 degrees Celsius.")
+        self.assertEqual(await self.say("What's the weather like this morning?"),
+                         "This morning looks rainy, with a high of 5 degrees Celsius.")
+        self.assertEqual(await self.say("Is it going to rain later today?"),
+                         "There's up to a 40 percent chance of precipitation later today.")
+        self.assertEqual(await self.say("What's the forecast for tomorrow morning"),
+                         "Tomorrow morning looks sunny, with a high of 5 degrees Celsius.")
+        self.assertIn("5 percent", await self.say("Will it rain tomorrow afternoon?"))
+        self.assertEqual(await self.say("What's the weather this evening?"),
+                         "This evening looks clear, with a high of 5 degrees Celsius.")
+        self.assertIn("up to a 5 percent", await self.say("Will it rain tomorrow night?"))
+        # Telemetry keeps the coarse label only.
+        row = self.pilot.telemetry.rows[-1]
+        self.assertEqual((row["route"], row["intent"]), ("direct", "weather.rain"))
+        self.assertNotIn("night", str(self.pilot.telemetry.rows))
+        self.assertNotIn("afternoon", str(self.pilot.status()))
+        # A missing or out-of-range value inside the window, or the wrong unit, goes to the model.
+        data["hourly"][13]["precipitation_probability"] = None
+        self.assertIsNone(await self.say("Will it rain this afternoon?"))
+        data["hourly"][13]["precipitation_probability"] = 140
+        self.assertIsNone(await self.say("Will it rain this afternoon?"))
+        data["hourly"][13]["precipitation_probability"] = 40
+        data["hourly"][14]["temperature"] = None
+        self.assertIsNone(await self.say("What's the high this afternoon?"))
+        data["hourly"][14]["temperature"] = 8
+        data["hourly"][15]["condition"] = "unknown"
+        self.assertIsNone(await self.say("What's the weather this afternoon?"))
+        data["hourly"][15]["condition"] = "cloudy"
+        data["temperature_unit"] = "°F"
+        self.assertIsNone(await self.say("What's the weather this afternoon?"))
+        self.assertEqual(self.pilot.last["route"], "fallback")
+        data["temperature_unit"] = "°C"
+        data["hourly"].append({"temperature": 5, "condition": "rainy"})
+        self.assertIsNone(await self.say("What's the weather this afternoon?"))
+
+    async def test_hourly_rows_must_be_dated_distinct_and_reach_the_window(self):
+        from datetime import datetime
+
+        now = datetime(2026, 12, 16, 10, 30, tzinfo=nlu.dt.get_default_time_zone())
+        self.enterContext(patch.object(nlu.dt, "now", return_value=now))
+        data = self.frozen(now, self.hourly(now, {h: (5, "cloudy", 10) for h in range(0, 30)}))
+        self.assertIn("10 percent", await self.say("Will it rain this afternoon?"))
+        rows = data["hourly"]
+        # Out of order is fine; the earliest hour still breaks a tie between conditions.
+        for h in (12, 13, 14):
+            rows[h]["condition"] = "sunny"
+        rows.reverse()
+        self.assertEqual(await self.say("What's the weather this afternoon?"),
+                         "This afternoon looks sunny, with a high of 5 degrees Celsius.")
+        rows.reverse()
+        # A time without an offset is not guessed at.
+        kept = rows[13]["datetime"]
+        rows[13]["datetime"] = kept[:19]
+        self.assertIsNone(await self.say("Will it rain this afternoon?"))
+        self.assertEqual(self.pilot.telemetry.rows[-1]["reason"], "invalid_reading")
+        # Nor is the same hour twice.
+        rows[13]["datetime"] = rows[14]["datetime"]
+        self.assertIsNone(await self.say("Will it rain this afternoon?"))
+        rows[13]["datetime"] = kept
+        # A forecast that stops early in the period, or starts late in it, does not speak for it.
+        data["hourly"] = rows[:14]
+        self.assertIsNone(await self.say("Will it rain this afternoon?"))
+        self.assertEqual(self.pilot.telemetry.rows[-1]["reason"], "unavailable")
+        data["hourly"] = rows[16:]
+        self.assertIsNone(await self.say("Will it rain this afternoon?"))
+        data["hourly"] = rows
+        self.assertIn("10 percent", await self.say("Will it rain this afternoon?"))
+
+    async def test_weather_day_parts_defer_when_over_or_short(self):
+        from datetime import datetime
+
+        tz = nlu.dt.get_default_time_zone()
+        values = {h: (5, "cloudy", 10) for h in range(0, 54)}
+        for hour, minute, phrase in (
+            (13, 0, "What's the weather this morning?"),
+            (22, 30, "Will it rain this evening?"),
+            (3, 0, "Will it rain tonight?"),
+            (11, 30, "Will it rain this morning?"),  # One hourly row left.
+            (23, 30, "Will it rain later?"),
+        ):
+            with self.subTest(phrase=phrase):
+                now = datetime(2026, 12, 16, hour, minute, tzinfo=tz)
+                with patch.object(nlu.dt, "now", return_value=now):
+                    self.frozen(now, self.hourly(now, values))
+                    self.assertIsNone(await self.say(phrase))
+        now = datetime(2026, 12, 16, 10, 30, tzinfo=tz)
+        with patch.object(nlu.dt, "now", return_value=now):
+            # Only tomorrow's rows: today's afternoon has none and never borrows them.
+            self.frozen(now, self.hourly(now, {h: (5, "cloudy", 10) for h in range(24, 48)}))
+            self.assertIsNone(await self.say("Will it rain this afternoon?"))
+            self.assertIn("10 percent", await self.say("Will it rain tomorrow afternoon?"))
+            self.frozen(now, [])
+            self.assertIsNone(await self.say("Will it rain later?"))
+        self.assertIn(self.pilot.telemetry.rows[-1]["reason"], ("unavailable",))
+
+    async def test_weather_weekdays_use_their_own_daily_row(self):
+        from datetime import datetime
+
+        tz = nlu.dt.get_default_time_zone()
+        now = datetime(2026, 12, 16, 10, 30, tzinfo=tz)  # A Wednesday.
+        daily = [
+            {
+                "datetime": (nlu.dt.start_of_local_day(now) + timedelta(days=d, hours=12)).isoformat(),
+                "temperature": 10 + d,
+                "condition": "partlycloudy",
+                "precipitation_probability": 20 + d,
+            }
+            for d in range(3)
+        ]
+        with patch.object(nlu.dt, "now", return_value=now):
+            data = self.frozen(now, daily=daily)
+            self.assertEqual(await self.say("Will it rain on Friday?"),
+                             "There's a 22 percent chance of precipitation on Friday.")
+            self.assertEqual(await self.say("What's the weather like Thursday"),
+                             "Thursday looks partly cloudy, with a high of 11 degrees Celsius.")
+            self.assertEqual(await self.say("What's the high on Wednesday?"),
+                             "The forecast high on Wednesday is 10 degrees Celsius.")
+            # Saturday is beyond these rows: never another day's row.
+            self.assertIsNone(await self.say("What's the weather on Saturday?"))
+            self.assertIsNone(await self.say("Will it rain on Tuesday?"))
+            self.assertEqual(self.pilot.telemetry.rows[-1]["reason"], "unavailable")
+            # Existing day answers are unchanged.
+            self.assertEqual(await self.say("What's the weather today?"),
+                             "Today looks partly cloudy, with a high of 10 degrees Celsius.")
+            data["daily"][2]["precipitation_probability"] = None
+            self.assertIsNone(await self.say("Will it rain on Friday?"))
+
     async def fallback_log(self, key):
         log = chat_log.ChatLog(hass=self.hass, conversation_id=key)
         token = chat_log.current_chat_log.set(log)
@@ -1104,3 +1318,338 @@ class RoomTests(ListBase):
         self.assertIsNone(await self.say("Set it again"))
         items.pop("b")
         self.assertIn("3 minutes", await self.say("Give me another three minutes"))
+
+    def music_setup(self, enable=True):
+        self.radio_setup()
+        self.room.local_music = enable
+        self.items = {
+            "artists": [{"name": "Private Band", "uri": "library://artist/7"}],
+            "albums": [{"name": "Hidden Record", "uri": "library://album/8",
+                        "artists": [{"name": "Private Band"}]}],
+            "tracks": [{"name": "Quiet Hours", "uri": "library://track/9",
+                        "artists": [{"name": "Private Band"}], "album": {"name": "Hidden Record"}}],
+            "radio": [],
+        }
+
+        async def services(domain, service, data, **kwargs):
+            if service == "search":
+                key = {"artist": "artists", "album": "albums", "track": "tracks",
+                       "radio": "radio"}[data["media_type"][0]]
+                return {key: list(self.items[key])}
+            return None
+
+        self.call.side_effect = services
+
+    def services(self):
+        return [c.args[1] for c in self.call.await_args_list]
+
+    def test_local_music_grammar(self):
+        from custom_components.echo_experience.local_music import music_request
+
+        cases = {
+            "play songs by private band": dict(media_type="artist", query="private band"),
+            "play some songs by private band": dict(media_type="artist", query="private band"),
+            "play some music by private band": dict(media_type="artist", query="private band"),
+            "play music by private band": dict(media_type="artist", query="private band"),
+            "play something by private band": dict(media_type="artist", query="private band"),
+            "play the album hidden record by private band": dict(media_type="album", query="hidden record", artist="private band"),
+            "play album hidden record": dict(media_type="album", query="hidden record"),
+            "play the song quiet hours by private band": dict(media_type="track", query="quiet hours", artist="private band"),
+            "play track quiet hours": dict(media_type="track", query="quiet hours"),
+            "play quiet hours by private band": dict(media_type="track", query="quiet hours", artist="private band"),
+        }
+        for words, slots in cases.items():
+            self.assertEqual(music_request(words), dict(action="play", **slots), words)
+            self.assertEqual(nlu.recognize(words, music=True), ("music.play", dict(action="play", **slots)))
+            self.assertIsNone(nlu.recognize(words), words)
+        for words in (
+            "play some jazz", "play jazz", "play private band", "play my workout playlist",
+            "play the workout playlist", "play absolute radio", "play some music", "play something",
+            "play songs by private band and turn off the lights", "play songs by private band in the kitchen",
+            "play songs by private band then stop", "play stand by me by ben e king", "play stand by me",
+            "play the latest album by private band", "play the newest album by private band",
+            "shuffle songs by private band", "play songs by private band on the dot",
+            "don't play songs by private band", "play it by ear", "play songs by", "play the album",
+            "play the live version of quiet hours by private band", "play quiet hours by private band please now",
+        ):
+            self.assertIsNone(music_request(words), words)
+            # A bare "play X" stays with the saved-station route, as before.
+            self.assertNotEqual((nlu.recognize(words, music=True) or ("",))[0], "music.play", words)
+        # Stations keep their own route, ahead of music.
+        self.assertEqual(nlu.recognize("play private fm", music=True), ("radio.play", "private fm"))
+
+    async def test_local_music_off_changes_nothing(self):
+        self.music_setup(enable=False)
+        status = self.room.status()
+        self.assertFalse(status["local_playback"])
+        for phrase in ("Play songs by Private Band", "Play the album Hidden Record by Private Band",
+                       "Play Quiet Hours by Private Band"):
+            self.assertIsNone(await self.say(phrase))
+            self.assertEqual((self.room.last["route"], self.room.last["intent"]), ("fallback", "unrecognized"))
+            self.assertEqual(self.room.telemetry.rows[-1]["reason"], "unrecognized")
+        self.call.assert_not_awaited()
+        self.assertNotIn("music", str(self.room.telemetry.rows[-1]))
+        # Every authored phrase is recognized exactly as before while the setting is off.
+        import json
+        import pathlib
+
+        def outcome(text, **kwargs):
+            try:
+                return nlu.recognize(text, **kwargs)
+            except ValueError as err:
+                return type(err).__name__, str(err)
+
+        for path in sorted(pathlib.Path(__file__).parent.joinpath("fixtures").glob("echo_nlu*.jsonl")):
+            for line in path.read_text().splitlines():
+                text = json.loads(line)["text"]
+                off = outcome(text)
+                self.assertEqual(off, outcome(text, music=False))
+                on = outcome(text, music=True)
+                if on != off:
+                    self.assertEqual(on[0], "music.play", text)
+                    self.assertIsNone(off, text)
+
+    async def test_local_music_setting_is_persisted_for_the_kitchen_only(self):
+        await self.toggle(NS(data=dict(enabled=True, kitchen_local_music=True)))
+        self.assertEqual(self.store.async_save.call_args.args[0], dict(enabled=True, kitchen_local_music=True))
+        self.assertEqual([a for a, p in self.r.pilots.items() if p.local_music], ["kitchen"])
+        self.assertTrue(self.r.pilot.status()["local_playback"])
+        await self.toggle(NS(data=dict(enabled=True)))
+        self.assertFalse(any(p.local_music for p in self.r.pilots.values()))
+        await self.toggle(NS(data=dict(enabled=True, kitchen_local_music=True)))
+        await self.toggle(NS(data=dict(enabled=False)))
+        self.assertFalse(any(p.local_music for p in self.r.pilots.values()))
+        pilot = nlu.RoomPilot(self.r)
+        with patch.object(nlu, "async_register_admin_service") as register:
+            pilot.register(Mock())
+        callback = register.call_args.args[3]
+        await callback(NS(data={"enabled": True, "local_music": True}))
+        self.assertTrue(pilot.local_music and pilot.enabled)
+        self.assertFalse(pilot.household_readings)
+        await callback(NS(data={"enabled": True}))
+        self.assertFalse(pilot.local_music)
+        await callback(NS(data={"enabled": True, "local_music": True}))
+        await callback(NS(data={"enabled": False}))
+        self.assertFalse(pilot.local_music)
+
+    async def test_local_music_plays_through_the_tool_path(self):
+        self.music_setup()
+        for phrase, uri, kind in (
+            ("Alexa, play songs by Private Band.", "library://artist/7", "artist"),
+            ("Play the album Hidden Record by Private Band", "library://album/8", "album"),
+            ("Play Quiet Hours by Private Band please", "library://track/9", "track"),
+        ):
+            self.call.reset_mock()
+            self.assertEqual(await self.say(phrase), "OK.", self.room.telemetry.rows[-1])
+            await self.room.radio_task
+            services = self.services()
+            self.assertEqual(services.count("play_media"), 1)
+            self.assertTrue(all(s == "search" for s in services[:-1]))
+            self.assertTrue(self.call.await_args_list[0].args[2]["library_only"])
+            play = self.call.await_args
+            self.assertEqual(play.args[2], dict(entity_id=self.player, media_id=uri,
+                                               enqueue="replace", media_type=kind))
+            row = self.room.telemetry.rows[-1]
+            self.assertEqual((row["route"], row["intent"], row["reason"]), ("direct", "music.play", "action"))
+            fields = row["music"][0]
+            self.assertIn("dispatch_ms", fields)
+            self.assertEqual(fields["outcome"], "accepted")
+            self.assertNotIn("private", str(row).lower())
+            self.assertNotIn("library://", str(row))
+        self.assertEqual(self.room.counts, dict(direct=3, fallback=0, failed=0))
+
+    async def test_local_music_defers_before_any_write(self):
+        self.music_setup()
+        # A miss, an ambiguity and a different artist all reach the model with nothing written.
+        self.items["artists"] = []
+        self.assertIsNone(await self.say("Play songs by Private Band"))
+        self.assertEqual(self.room.telemetry.rows[-1]["reason"], "no_match")
+        self.items["artists"] = [{"name": "Private Band", "uri": "library://artist/7"},
+                                 {"name": "Private Band", "uri": "library://artist/70"}]
+        self.assertIsNone(await self.say("Play songs by Private Band"))
+        self.items["tracks"][0]["artists"] = [{"name": "Someone Else"}]
+        self.assertIsNone(await self.say("Play Quiet Hours by Private Band"))
+        # An album name that only matches a saved station never plays the station.
+        self.items["albums"] = []
+        self.items["radio"] = [{"name": "Hidden Record", "uri": "library://radio/5"}]
+        self.assertIsNone(await self.say("Play the album Hidden Record"))
+        self.assertEqual(self.room.telemetry.rows[-1]["reason"], "media_type")
+        self.assertNotIn("play_media", self.services())
+        self.assertNotIn("shuffle_set", self.services())
+        # Denied, unavailable or reassigned speakers never search.
+        self.call.reset_mock()
+        self.hass.auth = NS(async_get_user=AsyncMock(return_value=NS(
+            permissions=NS(check_entity=lambda e, policy: e != self.player))))
+        self.assertIsNone(await self.say("Play songs by Private Band", user="denied"))
+        self.hass.auth = NS(async_get_user=AsyncMock(return_value=None))
+        self.states[self.player] = NS(state="unavailable", attributes={})
+        self.assertIsNone(await self.say("Play songs by Private Band"))
+        self.call.assert_not_awaited()
+        self.assertEqual(self.room.counts["direct"] + self.room.counts["failed"], 0)
+
+    async def test_local_music_room_change_during_search_defers(self):
+        self.music_setup()
+        items = dict(self.items)
+
+        async def moving(domain, service, data, **kwargs):
+            if service == "search":
+                self.states[self.native].attributes["group_members"] = ["media_player.elsewhere"]
+                return {"artists": items["artists"]}
+            return None
+
+        self.call.side_effect = moving
+        self.assertIsNone(await self.say("Play songs by Private Band"))
+        self.assertNotIn("play_media", self.services())
+        self.assertEqual(self.room.last["route"], "fallback")
+
+    async def test_local_music_slow_search_is_cancelled_and_deferred(self):
+        from custom_components.echo_experience import local_music
+
+        self.music_setup()
+        gate = asyncio.Event()
+
+        async def slow(domain, service, data, **kwargs):
+            await gate.wait()
+            return {"artists": self.items["artists"]}
+
+        self.call.side_effect = slow
+        with patch.object(local_music, "RESOLVE_WAIT", 0.05):
+            self.assertIsNone(await self.say("Play songs by Private Band"))
+        self.assertEqual(self.room.telemetry.rows[-1]["reason"], "timeout")
+        self.assertTrue(self.room.radio_task.cancelled())
+        gate.set()
+        await asyncio.sleep(0)
+        self.assertNotIn("play_media", self.services())
+
+    async def test_local_music_failure_after_dispatch_never_retries(self):
+        self.music_setup()
+        searches = self.call.side_effect
+
+        async def failing(domain, service, data, **kwargs):
+            if service == "play_media":
+                raise TimeoutError
+            return await searches(domain, service, data, **kwargs)
+
+        self.call.side_effect = failing
+        self.assertIn("couldn't confirm", await self.say("Play songs by Private Band"))
+        self.assertEqual(self.services().count("play_media"), 1)
+        self.assertEqual(self.room.last["route"], "failed")
+        self.assertEqual(self.room.counts["fallback"], 0)
+        self.assertEqual(self.room.telemetry.rows[-1]["music"][0]["outcome"], "unconfirmed")
+
+    def test_released_recognition_is_unchanged(self):
+        """What release 0.24.0 recognized in its own test phrases, recorded from that release."""
+        import json
+        from pathlib import Path
+
+        table = json.loads((Path(__file__).parent / "fixtures" / "kitchen_recognition_0_24.json").read_text())
+        self.assertGreater(len(table), 80)
+        for text, rooms in table.items():
+            for room, expected in rooms.items():
+                for music in (False, True):
+                    got = nlu.recognize(text, room, music=music)
+                    self.assertEqual(got and [got[0], repr(got[1])], expected, (text, room, music))
+
+    def shuffling_player(self, shuffle=False):
+        self.states[self.player] = NS(state="playing", attributes=dict(supported_features=32768, shuffle=shuffle))
+
+    async def test_local_music_checks_before_the_shuffle_write_and_again_before_play(self):
+        self.music_setup()
+        self.shuffling_player()
+        self.assertEqual(await self.say("Play songs by Private Band"), "OK.")
+        await self.room.radio_task
+        writes = [s for s in self.services() if s != "search"]
+        self.assertEqual(writes, ["shuffle_set", "play_media"])
+        # A match of another kind and an ambiguity are refused before the shuffle write too.
+        self.call.reset_mock()
+        self.shuffling_player(shuffle=True)
+        self.items["albums"] = []
+        self.items["radio"] = [{"name": "Hidden Record", "uri": "library://radio/5"}]
+        self.assertIsNone(await self.say("Play the album Hidden Record"))
+        self.items["artists"] = self.items["artists"] + [{"name": "Private Band", "uri": "library://artist/70"}]
+        self.shuffling_player()
+        self.assertIsNone(await self.say("Play songs by Private Band"))
+        self.assertEqual([s for s in self.services() if s != "search"], [])
+
+    async def test_local_music_refused_after_the_shuffle_write_is_not_handed_over(self):
+        self.music_setup()
+        self.shuffling_player()
+        searches = self.call.side_effect
+
+        async def leaving(domain, service, data, **kwargs):
+            if service == "shuffle_set":
+                # The speaker drops out while the first write is in flight.
+                self.states[self.player] = NS(state="unavailable", attributes={})
+            return await searches(domain, service, data, **kwargs)
+
+        self.call.side_effect = leaving
+        self.assertIn("couldn't confirm", await self.say("Play songs by Private Band"))
+        self.assertEqual([s for s in self.services() if s != "search"], ["shuffle_set"])
+        self.assertEqual((self.room.last["route"], self.room.counts["fallback"]), ("failed", 0))
+        self.assertEqual(self.room.telemetry.rows[-1]["music"][0]["outcome"], "unconfirmed")
+
+    async def test_local_music_search_that_ignores_cancellation_cannot_write(self):
+        from custom_components.echo_experience import local_music
+
+        self.music_setup()
+        self.shuffling_player()
+        gate, ignored = asyncio.Event(), []
+
+        async def stubborn(domain, service, data, **kwargs):
+            if service == "search" and not ignored:
+                try:
+                    await gate.wait()
+                except asyncio.CancelledError:
+                    ignored.append(True)
+            return {"artists": self.items["artists"]} if service == "search" else None
+
+        self.call.side_effect = stubborn
+        with patch.object(local_music, "RESOLVE_WAIT", 0.05):
+            self.assertIsNone(await self.say("Play songs by Private Band"))
+        await asyncio.sleep(0.05)
+        self.assertTrue(ignored)
+        self.assertTrue(self.room.radio_task.done())
+        self.assertEqual([s for s in self.services() if s != "search"], [])
+        self.assertEqual(self.room.telemetry.rows[-1]["reason"], "timeout")
+        self.assertEqual(self.room.counts, dict(direct=0, fallback=1, failed=0))
+
+    async def test_a_write_hook_is_consulted_without_a_timing(self):
+        self.music_setup()
+        self.shuffling_player()
+        seen = []
+
+        def refuse(kind):
+            seen.append(kind)
+            raise ValueError("refused")
+
+        with self.assertRaises(ValueError):
+            await self.r.music(self.dots["bedroom"], dict(action="play", media_type="artist", query="Private Band"),
+                               on_write=refuse)
+        self.assertEqual(seen, ["artist"])
+        self.assertEqual([s for s in self.services() if s != "search"], [])
+
+    async def test_local_music_early_ack_late_failure_and_overlap(self):
+        self.music_setup()
+        searches = self.call.side_effect
+        gate = asyncio.Event()
+
+        async def slow(domain, service, data, **kwargs):
+            if service == "play_media":
+                await gate.wait()
+                raise TimeoutError
+            return await searches(domain, service, data, **kwargs)
+
+        self.call.side_effect = slow
+        self.items["radio"] = [self.station]
+        self.assertEqual(await self.say("Play songs by Private Band"), "OK.")
+        fields = self.room.telemetry.rows[-1]["music"][0]
+        self.assertTrue(fields["early_ack"])
+        self.assertIn("already starting", await self.say("Play the album Hidden Record by Private Band"))
+        self.assertIn("already starting", await self.say("play Private FM"))
+        gate.set()
+        await self.room.radio_task
+        self.assertEqual(fields["outcome"], "unconfirmed")
+        self.assertEqual(self.services().count("play_media"), 1)
+        self.assertEqual(self.services().count("announce"), 1)
+        self.assertEqual(self.call.await_args.args[2]["entity_id"], self.dots["bedroom"]["satellite"])
+        self.assertEqual(self.room.counts["fallback"], 0)

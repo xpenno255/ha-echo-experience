@@ -11,9 +11,10 @@ action: echo_experience.set_nlu
 data:
   enabled: true
   kitchen_household_readings: false
+  kitchen_local_music: false
 ```
 
-Both options default to off on first installation and persist across restarts. Set `enabled` to false to stop local handling and pending timing observations in all rooms. The older `echo_experience.set_kitchen_nlu` action with `enabled` and `household_readings` temporarily overrides the kitchen until the next all-room action, reload or restart. Each room's counters and history reset on reload or restart.
+All options default to off on first installation and persist across restarts. Set `enabled` to false to stop local handling and pending timing observations in all rooms. The older `echo_experience.set_kitchen_nlu` action with `enabled`, `household_readings` and `local_music` temporarily overrides the kitchen until the next all-room action, reload or restart. Each room's counters and history reset on reload or restart.
 
 ## Voice commands
 
@@ -30,7 +31,9 @@ Both options default to off on first installation and persist across restarts. S
 | "Cancel the timer" | Cancels the single running or paused timer by ID. |
 | "Give me another five minutes" or "Add ten minutes to the timer" after dismissal | Starts a fresh timer for the requested extra time. |
 | "Restart the timer" or "Set it again" | Reuses the recently finished duration once. |
-| "What's the weather tomorrow?" or "Will it rain today?" | Uses the local daily forecast or precipitation probability. |
+| "What's the weather tomorrow?", "Will it rain today?", "What's today's forecast?" or "Is it forecast to rain tomorrow?" | Uses the local daily forecast or precipitation probability. "Tonight's forecast" uses the night's hourly rows. |
+| "Will it rain on Saturday?" or "What's the high Friday?" | Uses the daily row for that weekday's next occurrence, today included, if the forecast has one. |
+| "Will it rain this afternoon?", "What's the weather tonight?" or "Is it going to rain later?" | Uses the hourly rows inside that part of the day. Also accepts "this morning", "this evening", "later today" and "tomorrow morning", "afternoon", "evening" or "night". |
 | "What's the living room temperature?" | Reads one matching Assist-exposed thermostat. |
 | "What's the temperature in here?" | Reads the requesting room's temperature. |
 | "How cold is it outside?" or "What does it feel like outside?" | Reads the outdoor or apparent temperature in Celsius. |
@@ -47,7 +50,23 @@ For two minutes after a single finish, the Show remembers the device and duratio
 
 Timer starts require an empty timer list. Status and edits require one timer owned by the requesting voice device. Named requests, multiple timers, ringing alarms, invalid durations and unsupported commands stay with the existing handlers or Echo Home. The pilot never retries a dispatched action through the model. It reports uncertainty if it cannot confirm a write.
 
-All rooms can answer questions about the kitchen, living room, bedroom, bedroom 2, study, hall, studio and utility if exactly one readable Assist-exposed thermostat matches the room name. The household option never bypasses exposure for those thermostats. Forecasts use the requesting profile's existing weather provider and require a matching daily record for today or tomorrow in Home Assistant local time.
+All rooms can answer questions about the kitchen, living room, bedroom, bedroom 2, study, hall, studio and utility if exactly one readable Assist-exposed thermostat matches the room name. The household option never bypasses exposure for those thermostats. Forecasts use the requesting profile's existing weather provider and require a matching daily record for today, tomorrow or the named weekday in Home Assistant local time.
+
+Parts of the day use hourly rows from the same cached forecast, in Home Assistant local time: morning 06:00 to 12:00, afternoon 12:00 to 18:00, evening 18:00 to 22:00, and night ("tonight", "tomorrow night") 18:00 to 06:00 the next day. "Later" runs from the current hour to midnight. Only the remainder of a period still to come counts, so a row must start in or after the current hour. A period that has ended goes to Echo Home. So does "tonight" asked before 06:00, which could mean either night. Fewer than two hourly rows in the window, an unparseable row time or any missing or out-of-range value in the window also defer. Rain answers give the highest hourly chance ("There's up to a 40 percent chance of rain this afternoon."). Forecast answers give the most frequent hourly condition, with ties going to the earliest hour, and the highest temperature. A night's clear sky is spoken as "clear". Other periods, such as weekends, clock times, "next Saturday" or a weekday with a day part, continue to Echo Home.
+
+## Local music (off by default)
+
+With `kitchen_local_music` (or `local_music` on `set_kitchen_nlu`) set to true, the kitchen pilot also handles explicit requests for an artist, album or track. Other rooms have no switch and stay off. Status and `kitchen_nlu_report.py` report the setting as `local_playback`, because the status check keeps the word "music" out of status.
+
+| Try saying | Tool arguments |
+| --- | --- |
+| "Play songs by X", "Play some music by X" or "Play something by X" | `media_type: artist`, `query: X` |
+| "Play the album T" or "Play the album T by X" | `media_type: album`, `query: T`, optional `artist: X` |
+| "Play the song T", "Play the track T by X" or "Play T by X" | `media_type: track`, `query: T`, optional `artist: X` |
+
+A bare "play X", a genre ("play some jazz"), a playlist, a station, shuffle, the latest album and anything with a second clause, a room, a qualifier or a second "by" are not recognized here. Saved stations keep their own route first. The request runs the same `music` action as the model's tool call. Resolution, the Music Assistant search and shuffle rules are therefore identical. The radio route's room, speaker and permission checks run before the search and again just before the first write.
+
+A miss, an ambiguity, a match of a different kind (such as a saved station for an album name) or a resolution slower than 10 seconds goes to Echo Home before anything is written. The answer view is left for the model's own call. Once a write starts, the pilot answers "OK." after the same 150 ms acknowledgement as saved radio. An immediate failure gets "I couldn't confirm that. Please check before trying again.", and a late one announces "I couldn't confirm that music." The pilot never hands an attempted write to the model. While local music or a station is starting, another such request gets a busy reply. Telemetry records the intent `music.play` with the usual music stage timings, `dispatch_ms` and `outcome`, and never the names.
 
 ## Household access
 

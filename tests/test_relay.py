@@ -228,7 +228,17 @@ class RelayTest(unittest.IsolatedAsyncioTestCase):
     # ---- the wake word sent with the request
     async def test_wake_word_in_front_is_taken_off_before_the_echo_gets_the_request(self):
         for heard,sent in (('Alexa, set a 2 minute timer.','Set a 2 minute timer.'),(' Alexa set a 2 minute timer','Set a 2 minute timer'),('ALEXA! What is the weather?','What is the weather?'),
-                           ('Alexa. Alexa, play the radio','Play the radio'),('Alexa, Alexa. Alexa set a timer','Set a timer'),('Is Alexa listening?','Is Alexa listening?'),('Kalexa, what is the weather?','What is the weather?'),('Alexia. Lights on','Lights on'),('Kalexa, Alexa, lights on','Lights on'),('Alex is here','Alex is here'),('Flexible working','Flexible working'),('Alexander the Great','Alexander the Great'),("Let's set a timer","Let's set a timer")):
+                           ('Alexa. Alexa, play the radio','Play the radio'),('Alexa, Alexa. Alexa set a timer','Set a timer'),('Is Alexa listening?','Is Alexa listening?'),('Kalexa, what is the weather?','What is the weather?'),('Alexia. Lights on','Lights on'),('Kalexa, Alexa, lights on','Lights on'),('Alex is here','Alex is here'),('Flexible working','Flexible working'),('Alexander the Great','Alexander the Great'),("Let's set a timer","Let's set a timer"),
+                           # One letter short of the wake word, set apart by a comma or full stop: off only in front of a question.
+                           ("Alex, what's the weather?","What's the weather?"),('Lexa, how long is left on the timer?','How long is left on the timer?'),('Alex. Will it rain tomorrow?','Will it rain tomorrow?'),
+                           ('Alex, are the lights on?','Are the lights on?'),("Alex what's the weather","Alex what's the weather"),("Alex's timer, how long is left?","Alex's timer, how long is left?"),
+                           ("Alexi, what's the weather?","Alexi, what's the weather?"),("Alec, what's the weather?","Alec, what's the weather?"),
+                           # A request to do something keeps the word, so the power and lighting checks still refuse it.
+                           ('Alex, turn on the lights.','Alex, turn on the lights.'),('Alex. Lights on','Alex. Lights on'),('Lexa, living room lights off','Lexa, living room lights off'),
+                           ('Alex, will you turn off the lights','Alex, will you turn off the lights'),('Alex, how about turning the lights off','Alex, how about turning the lights off'),
+                           ('Alex, set a timer for 5 minutes','Alex, set a timer for 5 minutes'),
+                           # The wake word itself follows: both go, as for the word said twice.
+                           ('Alex, Alexa, lights on','Lights on')):
             with self.subTest(heard=heard):
                 self.hass.services.async_call.reset_mock()
                 await self.relay.process(self.turn(heard))
@@ -245,7 +255,7 @@ class RelayTest(unittest.IsolatedAsyncioTestCase):
         await self.relay.process(self.turn('Alexa, stop Tomer.'))
         self.assertEqual(self.hass.services.async_call.await_args.args[2]['prompt'],'Stop the timer.')
     async def test_the_wake_word_alone_ends_quietly(self):
-        for heard in ('Alexa.','Alexa?',' alexa ',' Alexa, Alexa.'):
+        for heard in ('Alexa.','Alexa?',' alexa ',' Alexa, Alexa.','Alex.','Alex, Alexa.'):
             with self.subTest(heard=heard):
                 result=await self.relay.process(self.turn(heard))
                 self.assertEqual(result.response.speech['plain']['speech'],'')

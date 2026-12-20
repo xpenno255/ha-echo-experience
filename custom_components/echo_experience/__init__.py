@@ -540,9 +540,12 @@ class Experience:
             if set(attrs.get('group_members') or [])-allowed:
                 raise ValueError('This speaker is grouped with another room')
 
-    async def music(self,p,args,context=None):
+    async def music(self,p,args,context=None,*,on_write=None,timing=None):
+        if timing is not None:
+            # The room pilot times its own turn; on_write runs before the first service call that changes anything.
+            return await self._music(p,args,context,timing,on_write)
         with music_timing(self.pilot_for(p)) as timing:
-            return await self._music(p,args,context,timing)
+            return await self._music(p,args,context,timing,on_write)
 
     async def play_media(self,p,data,context,timing):
         """Common dispatch boundary for resolved radio and the conversation tool."""
@@ -557,12 +560,14 @@ class Experience:
             raise
         timing.mark('accepted')
 
-    async def _music(self,p,args,context,timing):
+    async def _music(self,p,args,context,timing,on_write=None):
         self.check_room_speakers(p)
         spoken=user_said() if args.get('action','play') in ('play','search','shuffle') else ''
         args=playlist_args(args,spoken)
         player=self.speaker(p,args)
         action=args.get('action','play')
+        # The pilot only ever plays; a request rewritten into anything else stops here, before any write.
+        if on_write and action!='play':on_write(None)
         if action in ('volume_up','volume_down'):
             result=await self.step_volume(p,1 if action=='volume_up' else -1,args.get('speaker'),context)
             await self.publish(p,'music',{'player':player})
@@ -620,7 +625,8 @@ class Experience:
                     station=await saved_station()
                     if station:resolution={'status':'matched','match':station,'media_type':'radio'}
                 if resolution['status']!='matched':
-                    await self.publish(p,'answer',{'question':query,'speech':resolution.get('question') or resolution.get('message')})
+                    # The pilot hands an unmatched request to the model untouched; only the model's call shows it.
+                    if not on_write:await self.publish(p,'answer',{'question':query,'speech':resolution.get('question') or resolution.get('message')})
                     return resolution
                 data={'entity_id':player,'media_id':resolution['match']['uri'],'enqueue':'replace','media_type':resolution.get('media_type',kind)}
                 kind=resolution.get('media_type',kind)
@@ -635,6 +641,7 @@ class Experience:
                     resolution={'status':'matched','match':station,'media_type':'radio'}
                     data={'entity_id':player,'media_id':station['uri'],'enqueue':'replace','media_type':'radio'}
             self.check_room_speakers(p)
+            if on_write:on_write(kind)
             # Every play sets the queue's shuffle explicitly so an earlier shuffle never scrambles an album:
             # artists shuffle unless told otherwise, everything else plays in order.
             if kind not in ('radio','podcast'):
@@ -656,6 +663,7 @@ class Experience:
             if action in ('pause','stop') and self.stop_route:self.stop_route.release(p['id'])
             domain,data='media_player',{'entity_id':target}
         self.check_room_speakers(p)
+        if on_write:on_write(kind if action=='play' else None)
         if action=='play':
             await self.play_media(p,data,context,timing)
         else:
@@ -818,7 +826,7 @@ class Experience:
             service=await lighting.apply(self.hass,area,rule,light,action,args.get('brightness_pct'),context,check_route)
             return {'status':'request_accepted','entity_id':light,'service':service}
 
-    async def execute(self,p,action,args,context=None,origin=None,*,pilot_repeat=False):
+    async def execute(self,p,action,args,context=None,origin=None,*,pilot_repeat=False,pilot_music=None):
         if action in ('power','lights') and self.relay_control(p,origin):
             return await self.assist_power(p,args,context,origin)
         if p.get('voice_output') and (self.profile(p['id'])!=p or (origin and origin not in device_ids(p))):
@@ -828,7 +836,8 @@ class Experience:
         if action=='power':return await self.device_power(p,context,origin)
         if action=='lights':return await self.room_lights(p,args,context,origin)
         if action=='weather':return await self.weather(p,args)
-        if action=='music':return await self.music(p,args,context)
+        # Only the room pilot passes pilot_music: its write hook and timing, never a model or card argument.
+        if action=='music':return await self.music(p,args,context,**(pilot_music or {}))
         if action=='convert':
             result=convert(args['value'],args['from_unit'],args['to_unit'],said=user_said())
             await self.publish(p,'answer',result)

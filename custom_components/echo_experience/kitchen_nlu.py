@@ -5,6 +5,7 @@ import logging
 import math
 import re
 import time
+from collections import Counter
 from datetime import timedelta
 
 import voluptuous as vol
@@ -15,7 +16,7 @@ from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt
 
-from . import arithmetic, core, power
+from . import arithmetic, core, local_music, power
 from .kitchen_telemetry import KitchenTelemetry, MusicTiming
 from .radio import radio_query, resolve_radio, start_radio
 
@@ -108,14 +109,57 @@ def timer_request(words):
 
 WEATHER = {
     "forecast": r"(?:(?:what's|what is|how's|how is) (?:the )?(?:weather|forecast|weather forecast)(?: like)?|tell me the forecast)",
-    "rain": r"(?:is it going to rain|will it rain|what(?:'s| is) the chance of rain)",
+    "rain": r"(?:is it going to rain|is it (?:forecast|forecasted|expected) to rain|will it rain|what(?:'s| is) the chance of rain)",
     "high": r"what(?:'s| is) the (?:high|highest temperature|maximum temperature)",
 }
+WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+# Day parts in local time: (days ahead, first hour, end hour). An end past 24 runs into the next morning.
+DAY_PARTS = {
+    "this morning": (0, 6, 12),
+    "this afternoon": (0, 12, 18),
+    "this evening": (0, 18, 22),
+    "tonight": (0, 18, 30),
+    "tomorrow morning": (1, 6, 12),
+    "tomorrow afternoon": (1, 12, 18),
+    "tomorrow evening": (1, 18, 22),
+    "tomorrow night": (1, 18, 30),
+}
+WHEN = (
+    r"(?: (?:for )?(?P<day>today|tomorrow)"
+    rf"| (?:on |for )?(?P<weekday>{'|'.join(WEEKDAYS)})"
+    rf"| (?:for )?(?P<part>{'|'.join(DAY_PARTS)}|later(?: today)?))?"
+)
+
+
+def weather_period(m):
+    """The requested period from a WHEN match: today, tomorrow, a weekday, a day part or later."""
+    if m["part"]:
+        return "later" if m["part"].startswith("later") else m["part"]
+    return m["weekday"] or m["day"] or "today"
+
+
+def condition_text(value, hourly=False):
+    condition = value.replace("-", " ").replace("partlycloudy", "partly cloudy")
+    if hourly and condition == "clear night":
+        condition = "clear"
+    if not re.fullmatch(r"[a-z ]{1,32}", condition) or condition in (
+        "unknown",
+        "unavailable",
+    ):
+        raise Defer("unavailable")
+    return condition
 
 
 def daily_answer(forecast, focus, day):
     """Use only a dated row for the requested local calendar day."""
-    wanted = dt.now().date() + timedelta(days=int(day == "tomorrow"))
+    if day in WEEKDAYS:
+        today = dt.now().date()
+        # A weekday names its next occurrence, today included.
+        wanted = today + timedelta(days=(WEEKDAYS.index(day) - today.weekday()) % 7)
+        when, subject = "on " + day.capitalize(), day.capitalize()
+    else:
+        wanted = dt.now().date() + timedelta(days=int(day == "tomorrow"))
+        when, subject = day, day.capitalize()
     for row in forecast["daily"]:
         stamp = dt.parse_datetime(row.get("datetime", ""))
         if stamp and dt.as_local(stamp).date() == wanted:
@@ -126,21 +170,80 @@ def daily_answer(forecast, focus, day):
         chance = float(row["precipitation_probability"])
         if not 0 <= chance <= 100:
             raise Defer("invalid_reading")
-        return f"There's a {chance:g} percent chance of precipitation {day}."
+        return f"There's a {chance:g} percent chance of precipitation {when}."
     high = float(row["temperature"])
     if forecast["temperature_unit"] != "\u00b0C" or not math.isfinite(high):
         raise Defer("invalid_reading")
     if focus == "high":
-        return f"The forecast high {day} is {high:g} degrees Celsius."
-    condition = (
-        row["condition"].replace("-", " ").replace("partlycloudy", "partly cloudy")
-    )
-    if not re.fullmatch(r"[a-z ]{1,32}", condition) or condition in (
-        "unknown",
-        "unavailable",
-    ):
+        return f"The forecast high {when} is {high:g} degrees Celsius."
+    condition = condition_text(row["condition"])
+    return f"{subject} looks {condition}, with a high of {high:g} degrees Celsius."
+
+
+def period_window(period, now):
+    """Local start and end of a day part, or of "later" (now to midnight). Only the part still to come counts."""
+    midnight = dt.start_of_local_day(now)
+    if period == "later":
+        start, end = now, dt.start_of_local_day(now.date() + timedelta(days=1))
+    else:
+        days, first, last = DAY_PARTS[period]
+        if period == "tonight" and now.hour < 6:
+            raise Defer("ambiguous_period")  # Last night's or this coming one.
+        day = dt.start_of_local_day(midnight.date() + timedelta(days=days))
+        start, end = day + timedelta(hours=first), day + timedelta(hours=last)
+    if end <= now:
+        raise Defer("period_over")
+    return max(start, now.replace(minute=0, second=0, microsecond=0)), end
+
+
+# Hourly rows must start within this of both ends of the window: a forecast that stops part-way is not the period.
+HOURLY_REACH = timedelta(hours=3)
+
+
+def hourly_answer(forecast, focus, period):
+    """Answer from the hourly rows that start inside the requested window, never from another day's row."""
+    start, end = period_window(period, dt.now())
+    found = {}
+    for row in forecast.get("hourly") or ():
+        stamp = dt.parse_datetime(row.get("datetime") or "")
+        # A time without an offset could be local or UTC, and is not guessed at.
+        if not stamp or stamp.utcoffset() is None:
+            raise Defer("invalid_reading")
+        if start <= stamp < end:
+            if stamp in found:
+                raise Defer("invalid_reading")
+            found[stamp] = row
+    times = sorted(found)
+    if len(times) < 2 or times[0] - start > HOURLY_REACH or end - times[-1] > HOURLY_REACH:
         raise Defer("unavailable")
-    return f"{day.capitalize()} looks {condition}, with a high of {high:g} degrees Celsius."
+    rows = [found[stamp] for stamp in times]
+    label = "later today" if period == "later" else period
+    try:
+        if focus == "rain":
+            chances = [float(row["precipitation_probability"]) for row in rows]
+            if not all(0 <= c <= 100 for c in chances):
+                raise Defer("invalid_reading")
+            return f"There's up to a {max(chances):g} percent chance of precipitation {label}."
+        temps = [float(row["temperature"]) for row in rows]
+        conditions = [condition_text(row["condition"], hourly=True) for row in rows]
+    except (KeyError, TypeError, ValueError, AttributeError) as err:
+        if isinstance(err, Defer):
+            raise
+        raise Defer("invalid_reading") from err
+    if forecast["temperature_unit"] != "\u00b0C" or not all(map(math.isfinite, temps)):
+        raise Defer("invalid_reading")
+    high = max(temps)
+    if focus == "high":
+        return f"The forecast high {label} is {high:g} degrees Celsius."
+    # Most frequent hourly condition; a tie goes to the earliest hour.
+    condition = Counter(conditions).most_common(1)[0][0]
+    return f"{label.capitalize()} looks {condition}, with a high of {high:g} degrees Celsius."
+
+
+def weather_answer(forecast, focus, period):
+    if period in DAY_PARTS or period == "later":
+        return hourly_answer(forecast, focus, period)
+    return daily_answer(forecast, focus, period)
 
 
 HOUSEHOLD = {
@@ -172,7 +275,7 @@ def amount(text):
     return tokens[0]
 
 
-def recognize(text, room="kitchen"):
+def recognize(text, room="kitchen", music=False):
     """Only complete, unambiguous utterances from the shadow grammar."""
     if not text or len(text) > 180:
         return None
@@ -183,6 +286,8 @@ def recognize(text, room="kitchen"):
     words = words.removesuffix(" please")
     if station := radio_query(words):
         return "radio.play", station
+    if music and (request := local_music.music_request(words)):
+        return "music.play", request
     if words in ("what time is it", "what's the time", "what is the time"):
         return "clock", None
     if words in ("what room am i in", "which room am i in"):
@@ -191,9 +296,15 @@ def recognize(text, room="kitchen"):
     light = rf"(?:{local} lights|lights(?: here| in here| in this room| in (?:the )?{local})?)"
     if re.fullmatch(rf"are (?:the )?{light} (?:on|off)", words):
         return "device.status", None
+    # "What's today's forecast?": the day named in the possessive, nothing after it.
+    if m := re.fullmatch(
+        r"(?:what's|what is|tell me) (today|tomorrow|tonight)'s (?:weather|forecast|weather forecast)(?: like)?",
+        words,
+    ):
+        return "weather.forecast", m[1]
     for focus, pattern in WEATHER.items():
-        if m := re.fullmatch(rf"{pattern}(?: (?:for )?(today|tomorrow))?", words):
-            return "weather." + focus, m[1] or "today"
+        if m := re.fullmatch(pattern + WHEN, words):
+            return "weather." + focus, weather_period(m)
     if m := re.fullmatch(
         rf"{WHAT}(?:current )?(kitchen|{ROOMS}) temperature|(?:{WHAT}(?:current )?temperature|how (?:warm|hot|cold) is it) in (?:the )?(kitchen|{ROOMS})",
         words,
@@ -251,6 +362,9 @@ async def setup_rooms(runtime, entry):
                     area == "kitchen"
                     and settings.get("kitchen_household_readings") is True
                 )
+                pilot.local_music = (
+                    area == "kitchen" and settings.get("kitchen_local_music") is True
+                )
             else:
                 pilot.disable()
 
@@ -276,6 +390,7 @@ async def setup_rooms(runtime, entry):
             {
                 vol.Required("enabled"): bool,
                 vol.Optional("kitchen_household_readings", default=False): bool,
+                vol.Optional("kitchen_local_music", default=False): bool,
             }
         ),
     )
@@ -297,6 +412,8 @@ class RoomPilot:
         self.archive_after = dt.utcnow()
         self.finished = None
         self.household_readings = False
+        # Music by a named artist, album or track: off until an audible test with the owner present.
+        self.local_music = False
         self.telemetry = KitchenTelemetry()
         self.radio_task = None
 
@@ -324,6 +441,7 @@ class RoomPilot:
             if call.data["enabled"] is True:
                 self.enabled = True
                 self.household_readings = call.data.get("household_readings") is True
+                self.local_music = call.data.get("local_music") is True
             else:
                 self.disable()
 
@@ -336,6 +454,7 @@ class RoomPilot:
                 {
                     vol.Required("enabled"): bool,
                     vol.Optional("household_readings"): bool,
+                    vol.Optional("local_music"): bool,
                 }
             ),
         )
@@ -343,7 +462,7 @@ class RoomPilot:
         entry.async_on_unload(self.disable)
 
     def disable(self):
-        self.enabled = self.household_readings = False
+        self.enabled = self.household_readings = self.local_music = False
         if self.radio_task:
             self.radio_task.cancel()
             self.radio_task = None
@@ -355,6 +474,8 @@ class RoomPilot:
             "area": self.area,
             "enabled": self.enabled,
             "household_readings": self.household_readings,
+            # The existing privacy check keeps the word "music" out of status; the setting is local_music.
+            "local_playback": self.local_music,
             "counts": self.counts.copy(),
             "last": dict(self.last) if self.last else None,
         }
@@ -565,7 +686,7 @@ class RoomPilot:
         dispatch = None
         reason = "unrecognized"
         try:
-            proposal = recognize(request.text, self.room)
+            proposal = recognize(request.text, self.room, music=self.local_music)
             if proposal:
                 kind, value = proposal
                 reason = "missing_evidence"
@@ -597,6 +718,24 @@ class RoomPilot:
                     )
                     row["music"] = [timing.fields]
                     return "OK." if ok else "I couldn't confirm that station."
+                elif kind == "music.play":
+                    if not self.local_music:
+                        raise ValueError
+                    timing = MusicTiming(start, self.telemetry)
+                    with timing.stage("total"):
+                        if self.radio_task and not self.radio_task.done():
+                            self.record("failed", kind, start, "busy")
+                            return "Music is already starting."
+                        dispatch, task = await local_music.dispatch(
+                            self, p, request, user, satellite, value, timing
+                        )
+                        ok = await local_music.acknowledge(task, timing)
+                    row = self.record(
+                        "direct" if ok else "failed", kind, start,
+                        "action" if ok else "unconfirmed", dispatch,
+                    )
+                    row["music"] = [timing.fields]
+                    return "OK." if ok else "I couldn't confirm that. Please check before trying again."
                 elif kind.startswith("weather."):
                     if user and not user.permissions.check_entity(
                         p["weather"], POLICY_READ
@@ -608,7 +747,7 @@ class RoomPilot:
                     forecast = await runtime.forecast(p)
                     if not self.enabled or runtime.voice_area(p, origin) != self.area:
                         raise Defer("validation")
-                    answer = daily_answer(forecast, kind.split(".")[1], value)
+                    answer = weather_answer(forecast, kind.split(".")[1], value)
                 elif kind == "light.power":
                     route = runtime.assist_route(
                         p, origin, request.text, requested=self.area
@@ -677,7 +816,9 @@ class RoomPilot:
                 )
                 return "I couldn't confirm that. Please check before trying again."
             _LOGGER.debug("Echo NLU deferred %s (%s)", kind, type(err).__name__)
-            reason = str(err) if isinstance(err, Defer) else "validation"
+            reason = (
+                str(err) if isinstance(err, (Defer, local_music.NotSent)) else "validation"
+            )
         if self.enabled:
             self.record("fallback", kind, start, reason)
         return None

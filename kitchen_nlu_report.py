@@ -10,7 +10,10 @@ def report(data, after=0):
     rows = [row for row in data["recent"] if row["seq"] > after]
     counts = data["counts"]
     room = data.get("area", "kitchen").replace("_", " ").capitalize()
-    yield f"{room} pilot enabled={data['enabled']} household_readings={data['household_readings']}"
+    yield (
+        f"{room} pilot enabled={data['enabled']} household_readings={data['household_readings']}"
+        f" local_playback={data.get('local_playback', False)}"
+    )
     yield "Since reload  " + "  ".join(f"{k}={v}" for k, v in counts.items())
     if after > sum(counts.values()):
         yield "The sequence has reset. Check the integration reload time."

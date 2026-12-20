@@ -33,6 +33,13 @@ MUSIC_WORDS = re.compile(r'\b(music|sonos|song|radio|playing)\b')
 DEVICE_WORDS = re.compile(r'\b(lights?|lamps?|heating|fan|tv|telly|television|dryer|washer|dishwasher|machine|doors?|blinds?|radiators?|oven|hob|kettle|plug|switch|alarm)\b')
 # A first word this close to a one-word wake word is the wake word misheard (Kalexa, Alexia), not part of the request.
 WAKE_WORD_SIMILARITY = 0.9
+# One letter short of that ("Alex, what's the weather?" for Alexa: 67 stored requests by December 2026, 51 of them
+# questions) is taken off only when speech-to-text set it apart with a comma or a full stop, as it does for a name
+# called out, and only in front of a question or nothing at all. A request to do something keeps the word, so the
+# power and lighting checks still refuse it: a garbled start has come with a wrong room before (2026-12-19).
+WAKE_WORD_NEAR = 0.88
+QUESTION = re.compile(r"(?:what(?:'s|s)?|when|who|where|which|why|is|are|will it|tell me|"
+                      r"how (?:much|many|long|warm|cold|hot|full|charged|is|are))\b", re.I)
 # The Echo acknowledges vs_show in milliseconds; no answer in this time means the turn did not reach it.
 HANDOFF_TIMEOUT = 4
 # After interrupting the turn on the Echo's screen it needs a moment before it takes another.
@@ -66,9 +73,13 @@ def strip_wake_word(text, words):
         shorter = exact.sub('', rest, count=1)
         if shorter == rest:
             # The word itself misheard ("Kalexa, stop."): a first word that is all but the wake word goes too.
-            first = re.match(r'^\W*(\w+)\W*', rest)
-            if first and any(difflib.SequenceMatcher(None, first.group(1).casefold(), w).ratio() >= WAKE_WORD_SIMILARITY for w in single):
-                shorter = rest[first.end():]
+            first = re.match(r'^\W*(\w+)(\W*)', rest)
+            if first and single:
+                close = max(difflib.SequenceMatcher(None, first.group(1).casefold(), w).ratio() for w in single)
+                after = rest[first.end():]
+                asked = bool(re.match(r'[,.!?]', first.group(2))) and (not normalise(after) or bool(QUESTION.match(after) or exact.match(after)))
+                if close >= WAKE_WORD_SIMILARITY or (close >= WAKE_WORD_NEAR and asked):
+                    shorter = after
         if shorter == rest:
             break
         rest = shorter

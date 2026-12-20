@@ -1,5 +1,12 @@
 # Changes
 
+## 0.25.0 - Local forecasts for parts of the day, and a wake word heard one letter short
+
+- Ask "What's today's forecast?", "Is it forecast to rain tomorrow?", "Will it rain this afternoon?", "What's the weather tonight?" or "Will it rain on Saturday?" in any room with local NLU enabled. Parts of the day use the hourly forecast for the hours still to come; a weekday uses that day's own forecast. A period that has ended, a day beyond the forecast and any missing value continue to the conversation agent.
+- A request heard as "Alex, what's the weather?" on a microphone that sends the wake word along is now answered as "What's the weather?". Only a question, or the word on its own, loses the misheard word. A request to do something keeps it and is handled as before.
+- Optional and off by default: the kitchen can start music by a named artist, album or track ("Play some music by X", "Play the album T by X") without the language model. A miss, an unclear match or a slow search continues to the conversation agent before anything is played. Enable it with `kitchen_local_music` on `echo_experience.set_nlu` only after checking a request by ear. See `docs/kitchen-nlu.md`.
+- Restart Core after installing. Existing room and sensor access settings carry over.
+
 ## 0.24.0 - Faster saved radio requests and speaker startup timings
 
 - Say "Play Private FM" or "Tune in to Private FM radio" using a station saved in Music Assistant. Enabled Echo rooms check for a single exact library match and acknowledge it briefly while playback starts. Unclear requests continue to the conversation agent.

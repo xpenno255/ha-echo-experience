@@ -25,6 +25,21 @@ def radio_query(words):
     return query
 
 
+def player_ready(pilot, profile, request, user, player):
+    """The pilot still owns the room and may control its selected, available speaker."""
+    runtime = pilot.runtime
+    if not pilot.enabled or runtime.voice_area(profile, request.device_id) != pilot.area:
+        return False
+    runtime.check_room_speakers(profile)
+    state = runtime.hass.states.get(player)
+    return (
+        player == runtime.speaker(profile, {})
+        and any(s["entity_id"] == player for s in profile["speakers"])
+        and state and state.state not in ("unknown", "unavailable")
+        and (not user or user.permissions.check_entity(player, POLICY_CONTROL))
+    )
+
+
 async def resolve_radio(pilot, profile, request, user, query, timing):
     runtime = pilot.runtime
     entry = profile.get("music_assistant_entry")
@@ -33,16 +48,7 @@ async def resolve_radio(pilot, profile, request, user, query, timing):
     player = runtime.speaker(profile, {})
 
     def valid():
-        if not pilot.enabled or runtime.voice_area(profile, request.device_id) != pilot.area:
-            return False
-        runtime.check_room_speakers(profile)
-        state = runtime.hass.states.get(player)
-        return (
-            player == runtime.speaker(profile, {})
-            and any(s["entity_id"] == player for s in profile["speakers"])
-            and state and state.state not in ("unknown", "unavailable")
-            and (not user or user.permissions.check_entity(player, POLICY_CONTROL))
-        )
+        return player_ready(pilot, profile, request, user, player)
 
     if not valid():
         return None
