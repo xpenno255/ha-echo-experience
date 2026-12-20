@@ -26,6 +26,9 @@ def apply_profile_options(profiles, options):
 RUNTIMES = ('auto','dashboard','native')
 VOICE_OUTPUTS = ('listener','screen')
 DEFAULT_VOLUME_STEP = 0.05
+# The loudest a spoken request sets the room's speakers: "full volume", "set the volume to 90" and "turn it up" all stop
+# here (the owner's choice, 20 December 2026). A level set from the Sonos app is left alone, and can still be turned down.
+DEFAULT_VOLUME_MAX = 0.7
 
 def room_config(config, options):
     """Expand dashboard-only rooms once, before discovering their assistants."""
@@ -149,6 +152,9 @@ def validate_profiles(config):
         # How far one "turn it up" or "turn it down" moves this room's speakers, as a share of full volume.
         step=p.setdefault('volume_step',DEFAULT_VOLUME_STEP)
         if isinstance(step,bool) or not isinstance(step,(float,int)) or not math.isfinite(step) or not 0.01<=step<=0.5:raise ValueError('Invalid volume_step')
+        top=p.setdefault('volume_max',DEFAULT_VOLUME_MAX)
+        # Whole percentages only: levels are rounded to them, so a finer limit could be passed by the rounding.
+        if isinstance(top,bool) or not isinstance(top,(float,int)) or not math.isfinite(top) or not 0.05<=top<=1 or abs(top*100-round(top*100))>1e-6:raise ValueError('Invalid volume_max')
         p.setdefault('runtime','auto')
         if p['runtime'] not in RUNTIMES:raise ValueError('Invalid runtime')
         for k,domain in [('satellite','assist_satellite.'),('music_player','media_player.'),('weather','weather.')]:

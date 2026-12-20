@@ -241,6 +241,41 @@ class DuckingTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.manager.leases, {})
         self.assertEqual(self.states['media_player.left'].attributes['volume_level'], .74)
 
+    async def test_a_level_set_while_an_unreported_duck_settles_survives_the_late_report(self):
+        """The reviewer's first fault: a new level said during the turn changed the lease's original, so a speaker
+        still showing its old level read as changed by someone else and was let go, then reported the duck late."""
+        self.lag.add('media_player.left')
+        await self.active()
+        self.assertEqual(await self.manager.set('media_player.left', .3), .3)
+        self.assertEqual(self.persisted['volumes']['media_player.left']['before'], .74, 'the level from before is kept apart')
+        await self.idle()
+        self.assertIn(('media_player.left', .3), self.calls)
+        self.assertIn('media_player.left', self.manager.leases, 'kept until the late report can no longer come')
+        self.lag.clear()
+        self.states['media_player.left'].attributes['volume_level'] = .07
+        self.now += 1
+        await self.manager.async_reconcile()
+        self.assertEqual(self.states['media_player.left'].attributes['volume_level'], .3)
+        self.now += 7
+        await self.manager.async_reconcile()
+        self.assertEqual(self.manager.leases, {})
+        self.assertEqual(self.states['media_player.left'].attributes['volume_level'], .3)
+
+    async def test_a_level_equal_to_a_failed_duck_is_still_sent(self):
+        """The reviewer's case: the duck to a tenth failed, so the speaker is still at its level; a level said that
+        equals the ducked one must still reach it rather than be taken as already there."""
+        self.set('media_player.left', 'playing', .5)
+        self.fail.add('media_player.left')
+        await self.active()
+        self.assertEqual(self.states['media_player.left'].attributes['volume_level'], .5, 'the duck failed')
+        self.fail.clear()
+        self.assertEqual(await self.manager.set('media_player.left', .05), .05)
+        await self.idle()
+        self.assertEqual(self.states['media_player.left'].attributes['volume_level'], .05)
+        self.now += 8
+        await self.manager.async_reconcile()
+        self.assertNotIn('media_player.left', self.manager.leases)
+
     async def test_an_unreported_duck_is_restored_once_and_then_let_go(self):
         self.lag.add('media_player.left')
         await self.active()

@@ -136,10 +136,13 @@ class DuckingManager:
             lease['seen'] = True
         # The speaker took the duck but has not reported it: its state still shows the level from before. A Sonos
         # pair starting a stream reported 3.9 s late on 2026-12-06, after the answer had ended, and was left at
-        # the ducked level because this read as someone else having changed the volume.
-        unreported = not lease.get('seen') and abs(current - lease['original']) < EPSILON
-        # A level stepped down onto the ducked one is already where it belongs.
-        if abs(lease['original'] - lease['ducked']) >= EPSILON and (at_ducked or (unreported and player not in self.settling)):
+        # the ducked level because this read as someone else having changed the volume. The level from before is
+        # kept apart from the one to return to, which a volume request during the turn may have changed.
+        before = lease.get('before', lease['original'])
+        unreported = not lease.get('seen') and abs(current - before) < EPSILON
+        # A level stepped down onto the ducked one is already where it belongs, if the speaker is there: a duck that
+        # failed leaves it where it was, and a level said since must still be sent.
+        if (abs(lease['original'] - lease['ducked']) >= EPSILON or not at_ducked) and (at_ducked or (unreported and player not in self.settling)):
             lease['restoring'] = True
             await self._save()
             try:
@@ -153,7 +156,7 @@ class DuckingManager:
             observed = self._volume(player)
             if observed is None or abs(observed - lease['ducked']) < EPSILON:
                 return  # Wait for the actual state acknowledgement before releasing.
-        if self.clock() < self.settling.get(player, -math.inf) and abs(current - lease['original']) < EPSILON:
+        if self.clock() < self.settling.get(player, -math.inf) and min(abs(current - lease['original']), abs(current - before)) < EPSILON:
             return
         # Back at its level, or at a different one: another controller or the user changed the volume.
         self.settling.pop(player, None)
@@ -166,11 +169,20 @@ class DuckingManager:
         The speaker stays ducked for the rest of the turn and returns at the new level. Returns that level, or
         None when the speaker is not ducked: its volume is then the caller's to set.
         """
+        return await self._return_level(player, lambda original: original + delta)
+
+    async def set(self, player, level):
+        """The same for "set the volume to 30": the ducked speaker returns at level when the turn ends, rather than
+        jumping to it under the answer. Returns that level, or None when the speaker is not ducked."""
+        return await self._return_level(player, lambda original: level)
+
+    async def _return_level(self, player, change):
         async with self.lock:
             lease = self.leases.get(player)
             if lease is None or self.closed:
                 return None
-            lease['original'] = min(1.0, max(0.0, round(lease['original'] + delta, 2)))
+            lease.setdefault('before', lease['original'])
+            lease['original'] = min(1.0, max(0.0, round(change(lease['original']), 2)))
             await self._save()
             if lease.get('restoring'):
                 # Already on its way back to the old level: send the new one after it.
@@ -229,7 +241,7 @@ class DuckingManager:
                 target = min(current, round(current * factor, 2))
                 if target == current:
                     continue
-                self.leases[player] = {'original': current, 'ducked': target}
+                self.leases[player] = {'original': current, 'ducked': target, 'before': current}
                 await self._save()  # Recovery must be durable before the volume change.
                 try:
                     await self._set_volume(player, target)

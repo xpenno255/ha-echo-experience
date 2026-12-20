@@ -1,6 +1,7 @@
 """Device-scoped dashboard data, actions and Assist tools."""
 import asyncio
 import json
+import math
 import re
 import logging
 import secrets
@@ -22,7 +23,7 @@ from .music_fallback import resolve_with_fallback
 from .music_backend import MusicBackend
 from .albums import album_args, resolve_latest
 from .ducking import DuckingManager
-from .core import validate_profiles, route_profile, convert, VIEWS, normalize_timer_name, match_timers, timer_words, spoken_seconds, apply_profile_options, identity, identities, match_identity, satellites, device_ids, runtime_overrides, input_satellites, volume_level, forecast_brief
+from .core import validate_profiles, route_profile, convert, VIEWS, normalize_timer_name, match_timers, timer_words, spoken_seconds, apply_profile_options, identity, identities, match_identity, satellites, device_ids, runtime_overrides, input_satellites, volume_level, forecast_brief, DEFAULT_VOLUME_MAX
 from . import frontend, dashboard, native
 from .stop_route import StopRoute, PLAYING
 from .screen_hold import ScreenHold
@@ -504,30 +505,56 @@ class Experience:
         if not p['music_player']:return False
         return any(getattr(self.hass.states.get(e),'state',None) in PLAYING for e in [*self.volume_players(p),self.playback_target(p)])
 
-    async def step_volume(self,p,direction,speaker=None,context=None):
-        """One step louder (direction 1) or quieter (-1) on this room's speakers, by the profile's volume_step.
+    async def step_volume(self,p,direction,speaker=None,context=None,*,steps=1,points=None):
+        """Louder (direction 1) or quieter (-1) on this room's speakers: steps of the profile's volume_step ("a lot
+        louder" is three), or points out of 100 ("up by 10"). Every speaker moves by the same amount.
 
-        A speaker ducked for the voice turn making this request reads a tenth of its level, so the step goes on
-        the level it will return to; ducking then brings it back there. status is at_limit when every speaker
-        was already as loud or as quiet as it goes."""
+        Going up stops at the profile's volume_max; a speaker already above it (set from the Sonos app) stays where
+        it is. A speaker ducked for the voice turn making this request reads a tenth of its level, so the change
+        goes on the level it will return to; ducking then brings it back there. status is at_limit when no speaker
+        moved because each was already as loud or as quiet as a request takes it."""
+        delta=direction*(points/100 if points is not None else steps*p['volume_step'])
+        top=p.get('volume_max',DEFAULT_VOLUME_MAX)
+        def level(before):
+            moved=round(before+delta,2)
+            return max(0.0,moved) if delta<0 else min(max(top,before),moved)
+        changed,playing,capped=await self._move_volume(p,level,speaker,context)
+        return {'status':'completed' if changed else 'at_limit','direction':'up' if direction>0 else 'down','playing':playing,
+                'capped':capped and direction>0}
+
+    async def set_volume(self,p,level,speaker=None,context=None):
+        """This room's speakers (the ones a step moves) all to one level between 0 and 1, at most the profile's
+        volume_max. During a duck the level is the one the music comes back at when the turn ends."""
+        if isinstance(level,bool) or not isinstance(level,(int,float)) or not math.isfinite(level) or not 0<=level<=1:
+            raise ValueError('Volume must be between 0 and 100')
+        top=p.get('volume_max',DEFAULT_VOLUME_MAX)
+        target=round(min(level,top),2)
+        changed,playing,_=await self._move_volume(p,lambda before:target,speaker,context)
+        return {'status':'completed','volume':round(target*100),'capped':level>top+1e-9,'changed':changed,'playing':playing}
+
+    async def _move_volume(self,p,level,speaker,context):
+        """Apply level(before) -> after to each speaker; (any changed, music playing, any held at volume_max)."""
         self.check_room_speakers(p)
-        delta=direction*p['volume_step']
         players=[e for e in self.volume_players(p,speaker) if volume_level(self.hass.states.get(e)) is not None]
         if not players:raise ValueError('That speaker is unavailable')
         playing=self.music_playing(p)
-        changed=False
+        top=p.get('volume_max',DEFAULT_VOLUME_MAX)
+        changed=capped=False
         for player in players:
+            # The room or its Sonos group can change while earlier speakers are written.
+            self.check_room_speakers(p)
             lease=self.ducking.leases.get(player) if self.ducking else None
             before=lease['original'] if lease else None
-            level=await self.ducking.step(player,delta) if lease else None
-            if level is None:
+            after=await self.ducking.set(player,level(before)) if lease else None
+            if after is None:
                 # Not ducked, or the duck ended while this waited: the speaker's own level is the one to move.
                 before=volume_level(self.hass.states.get(player))
                 if before is None:continue
-                level=min(1.0,max(0.0,round(before+delta,2)))
-                if level!=before:await self.hass.services.async_call('media_player','volume_set',{'entity_id':player,'volume_level':level},blocking=True,context=context)
-            changed=changed or level!=before
-        return {'status':'completed' if changed else 'at_limit','direction':'up' if direction>0 else 'down','playing':playing}
+                after=level(before)
+                if after!=before:await self.hass.services.async_call('media_player','volume_set',{'entity_id':player,'volume_level':after},blocking=True,context=context)
+            changed=changed or after!=before
+            capped=capped or abs(after-max(top,before))<1e-9
+        return changed,playing,capped
 
     def check_room_speakers(self,p):
         if (p.get('screenless') or p.get('voice_output')) and self.profile(p['id'])!=p:
@@ -569,10 +596,19 @@ class Experience:
         # The pilot only ever plays; a request rewritten into anything else stops here, before any write.
         if on_write and action!='play':on_write(None)
         if action in ('volume_up','volume_down'):
-            result=await self.step_volume(p,1 if action=='volume_up' else -1,args.get('speaker'),context)
+            steps=args.get('steps') or 1
+            result=await self.step_volume(p,1 if action=='volume_up' else -1,args.get('speaker'),context,steps=steps)
             await self.publish(p,'music',{'player':player})
             limit='maximum' if action=='volume_up' else 'minimum'
-            result['note']=f"The volume went {result['direction']} one step. Confirm in two or three words." if result['status']=='completed' else f'The volume is already at its {limit}; nothing changed. Say so.'
+            moved='one step' if steps==1 else f'{steps} steps'
+            result['note']=f"The volume went {result['direction']} {moved}. Confirm in two or three words." if result['status']=='completed' else f'The volume is already at its {limit}; nothing changed. Say so.'
+            return result
+        if action=='volume':
+            # The same speakers and limit as a spoken level the relay sets itself: all the room's speakers to it.
+            result=await self.set_volume(p,float(args['volume'])/100,args.get('speaker'),context)
+            await self.publish(p,'music',{'player':player})
+            result['note']=(f"Volume {result['volume']} is the highest allowed; it was set to that. Say so in a few words." if result['capped']
+                            else f"The volume is now {result['volume']} percent. Confirm in two or three words.")
             return result
         # Transport controls follow what is actually playing unless a speaker was named.
         target=player if args.get('speaker') or action in ('play','search','select','volume') else self.playback_target(p)
@@ -647,10 +683,6 @@ class Experience:
             if kind not in ('radio','podcast'):
                 with timing.stage('shuffle'):
                     await self.set_shuffle(player,args.get('shuffle',kind=='artist'),context)
-        elif action=='volume':
-            data={'entity_id':player,'volume_level':float(args['volume'])/100}
-            if not 0<=data['volume_level']<=1:raise ValueError('Volume must be between 0 and 100')
-            domain,service='media_player','volume_set'
         elif action=='shuffle':
             await self.set_shuffle(target,args.get('shuffle',True),context,force=True)
             await self.publish(p,'music',{'player':player})
@@ -1068,7 +1100,7 @@ class ExperienceAPI(llm.API):
                 ActionTool(self.runtime,p,'echo_timer','Manage native voice timers on THIS Echo only. Start a named timer with a duration in seconds; status lists running timers with remaining seconds plus any ringing (finished) alarms. Pause, resume or cancel a timer using its name (omit only if exactly one exists). add puts more time on a running timer: seconds is the amount to add (60 when the user gives no amount) and name is only for a timer the user named, never the amount; never start a new timer for "add 30 seconds". A finished timer whose alarm is sounding is no longer running: "stop", "stop the timer", "dismiss" or "cancel" while it rings means dismiss. cancel silences a ringing alarm first and otherwise cancels the running timer; dismiss only silences alarms. Never create or guess timer.* entities.',{vol.Required('operation'):vol.In(['start','status','pause','resume','cancel','dismiss','add']),vol.Optional('name'):str,vol.Optional('seconds'):vol.All(vol.Coerce(int),vol.Range(min=1,max=86400))},aliases=TIMER_ARGUMENT_ALIASES,value_aliases={'operation':TIMER_OPERATION_ALIASES}),
                 ActionTool(self.runtime,p,'echo_weather','Get the local forecast and display it on THIS Echo. Use for weather and rain questions. Choose today, tomorrow, next_hours (12 hours), or week.',{vol.Optional('period',default='today'):vol.In(['today','tomorrow','next_hours','week'])}),
                 ActionTool(self.runtime,p,'echo_convert','Calculate a unit conversion exactly and display the result. Arguments: value (the number to convert), from_unit and to_unit. Use for temperatures, weights, volumes and length/distance (millimetres, centimetres, metres, kilometres, inches, feet, yards, miles). Both singular and plural unit names are accepted. Plain cups, pints and fluid ounces are taken as metric cup, UK pint and UK fl oz unless a standard is stated; the note in the result says which, so say it. Never assume ingredient density.',{vol.Required('value'):vol.Coerce(float),vol.Required('from_unit'):str,vol.Required('to_unit'):str},aliases={'amount':'value'}),
-                ActionTool(self.runtime,p,'echo_music','Play music/radio or control playback on this Echo. Default is its selected music speaker. Optional speaker must be one of: '+speakers+'. Always set media_type for play/search: track for a song, album for an album, artist only when query is the band/artist name. The artist field is a separate filter; naming a performer does not make a song an artist request. Put only the title in query and the performer in artist. For album requests use query for the album title and omit the album field; album is only a filter for a track. Only set version if the user explicitly requests one. Standard studio releases are preferred automatically; do not ask about remasters or editions before calling this tool. Search resolves a title without playing. Play resolves tracks/artists/albums/playlists before queuing. For "shuffle my X playlist" use action play, media_type playlist, query X, shuffle true. "Play songs by X", "play some X", "play music by X" and "shuffle songs by X" are artist requests: media_type artist, query X. Every play sets shuffle: artists shuffle by default, songs/albums/playlists play in order; pass shuffle true or false only when the user says so (e.g. "shuffle the album Y" is play, album, shuffle true). For "shuffle this", "shuffle on" or "stop shuffling" use action shuffle with shuffle true/false and no query. This controls the current queue. Report shuffle only from the returned shuffle field. Pause/resume/next/previous/stop/shuffle act on whatever is currently playing on this Echo speaker, including music started from the Sonos app. If status is needs_clarification or not_found, ask a short question using the result; nothing has played. Never guess a URI. For louder or quieter with no number said ("turn it up", "turn the music down", "louder", "a bit quieter") use action volume_up or volume_down with no volume: each call moves one step. Use action volume, 0–100, only when the user says a number.',{vol.Required('action'):vol.In(['play','search','pause','resume','next','previous','stop','volume','volume_up','volume_down','shuffle']),vol.Optional('shuffle'):bool,vol.Optional('query'):str,vol.Optional('media_type'):vol.In(['track','artist','album','playlist','radio','podcast']),vol.Optional('artist'):str,vol.Optional('album'):str,vol.Optional('version'):str,vol.Optional('speaker'):str,vol.Optional('volume'):vol.All(vol.Coerce(float),vol.Range(min=0,max=100))}),
+                ActionTool(self.runtime,p,'echo_music','Play music/radio or control playback on this Echo. Default is its selected music speaker. Optional speaker must be one of: '+speakers+'. Always set media_type for play/search: track for a song, album for an album, artist only when query is the band/artist name. The artist field is a separate filter; naming a performer does not make a song an artist request. Put only the title in query and the performer in artist. For album requests use query for the album title and omit the album field; album is only a filter for a track. Only set version if the user explicitly requests one. Standard studio releases are preferred automatically; do not ask about remasters or editions before calling this tool. Search resolves a title without playing. Play resolves tracks/artists/albums/playlists before queuing. For "shuffle my X playlist" use action play, media_type playlist, query X, shuffle true. "Play songs by X", "play some X", "play music by X" and "shuffle songs by X" are artist requests: media_type artist, query X. Every play sets shuffle: artists shuffle by default, songs/albums/playlists play in order; pass shuffle true or false only when the user says so (e.g. "shuffle the album Y" is play, album, shuffle true). For "shuffle this", "shuffle on" or "stop shuffling" use action shuffle with shuffle true/false and no query. This controls the current queue. Report shuffle only from the returned shuffle field. Pause/resume/next/previous/stop/shuffle act on whatever is currently playing on this Echo speaker, including music started from the Sonos app. If status is needs_clarification or not_found, ask a short question using the result; nothing has played. Never guess a URI. For louder or quieter with no number said ("turn it up", "turn the music down", "louder", "a bit quieter") use action volume_up or volume_down with no volume: each call moves one step; for "a lot louder" or "much quieter" pass steps 3. Use action volume, 0–100, only when the user says a number; the number is a percentage as said ("volume 5" is 5). "Full volume" or "max" is volume 100 and "right down" is volume 0; the integration limits the level and the result says what was set. "Mute" means pause and "unmute" means resume.',{vol.Required('action'):vol.In(['play','search','pause','resume','next','previous','stop','volume','volume_up','volume_down','shuffle']),vol.Optional('shuffle'):bool,vol.Optional('query'):str,vol.Optional('media_type'):vol.In(['track','artist','album','playlist','radio','podcast']),vol.Optional('artist'):str,vol.Optional('album'):str,vol.Optional('version'):str,vol.Optional('speaker'):str,vol.Optional('volume'):vol.All(vol.Coerce(float),vol.Range(min=0,max=100)),vol.Optional('steps'):vol.All(vol.Coerce(int),vol.Range(min=1,max=3))}),
             ])
             if not p['music_player']:
                 tools=[t for t in tools if t.name!='echo_music']

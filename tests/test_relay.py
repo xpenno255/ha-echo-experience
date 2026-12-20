@@ -165,11 +165,99 @@ class RelayTest(unittest.IsolatedAsyncioTestCase):
         with self.assertLogs(relay_module._LOGGER,'WARNING'):
             self.assertEqual((await self.relay.process(self.turn('Volume down.'))).response.speech['plain']['speech'],"Sorry, I couldn't change the volume.")
         self.hass.services.async_call.assert_not_awaited()
-    async def test_a_request_with_an_amount_goes_to_the_model(self):
-        self.with_music()
-        await self.relay.process(self.turn('Turn the volume up to forty.'))
-        self.runtime.step_volume.assert_not_awaited()
-        self.assertEqual(self.hass.services.async_call.await_args.args[2]['prompt'],'Turn the volume up to forty.')
+    # ---- levels, amounts, "a lot", full and right down, mute (the owner's choices, 2026-12-20)
+    def test_volume_levels_and_amounts(self):
+        from custom_components.echo_experience.relay import volume_command
+        for heard,wanted in [('Set the volume to 30',('set',30,True)),('Set the volume to 30%.',('set',30,True)),('set to 30%',('set',30,False)),('Set to 50 percent.',('set',50,False)),
+                             ('Volume 50.',('set',50,True)),('Volume 5.',('set',5,True)),('Set the volume to 5',('set',5,True)),('Set the volume to thirty percent.',('set',30,True)),
+                             ('Alexa, set the volume to twenty five, please.',('set',25,True)),('Turn the volume up to forty.',('set',40,True)),('Turn the music down to 20',('set',20,True)),
+                             ('30 percent volume',('set',30,True)),('Set the volume to a hundred',('set',100,True)),('Turn it to 30 percent',('set',30,False)),
+                             ('Half volume.',('set',50,True)),('Set the volume to half',('set',50,True)),
+                             ('Full volume!',('max',None,True)),('Max volume',('max',None,True)),('Turn the volume all the way up.',('max',None,True)),('Turn it right up',('max',None,False)),
+                             ('Turn the music right down.',('set',0,True)),('Turn it all the way down',('set',0,False)),('Minimum volume',('set',0,True)),
+                             ('Turn it up by ten.',('by',10,False)),('Turn the volume down by twenty percent.',('by',-20,True)),('Volume up 10',('by',10,True)),('Turn up the volume by 10',('by',10,True)),
+                             ('A lot louder.',('steps',3,True)),('Much quieter',('steps',-3,True)),('Turn it up a lot',('steps',3,False)),('Turn the music down a lot, please.',('steps',-3,True)),
+                             ('Volume 150',('range',None,True)),
+                             ('Max.',('max',None,False)),('Minimum',('set',0,False)),('Right down.',('set',0,False)),('All the way down',('set',0,False)),
+                             ('Mute.',('mute',None,True)),('Mute the music',('mute',None,True)),('Unmute',('unmute',None,True)),('Un-mute the radio.',('unmute',None,True))]:
+            with self.subTest(heard=heard):self.assertEqual(volume_command(heard),wanted)
+        for heard in ('Set it to 30','Set the heating to 20','Turn the kitchen lights up by 10','Set the kitchen volume to 40','Set the volume to 40 in the kitchen','Set the volume to 40.5',
+                      'Turn the TV volume to 20','Mute the TV','Set the timer to 30 percent','Set the volume to 40 and play Private FM','Turn the lights down a lot','What is the volume?',
+                      'Set the living room volume to 20','Turn up the Move by 10','Turn the radio on 4','Put the radio on 1','Turn the radio to 2','Put the music on 6',
+                      'Turn the volume up by zero','Volume on 30','Turn the music to 20',''):
+            with self.subTest(heard=heard):self.assertIsNone(volume_command(heard))
+    def with_levels(self,state='playing'):
+        self.with_music(state)
+        self.runtime.set_volume=AsyncMock(side_effect=lambda p,level,**kw:{'status':'completed','volume':round(min(level,.7)*100),'capped':level>.7,'changed':True,'playing':state=='playing'})
+        self.runtime.stop_route.voice_on_echo=AsyncMock(side_effect=lambda user_input,speech:speech)
+        self.runtime.music=AsyncMock(return_value={'status':'request_accepted'})
+    async def test_a_level_while_music_plays_is_set_here_and_says_nothing(self):
+        self.with_levels()
+        for heard,level in [('Set the volume to 30.',.3),('Volume 5.',.05),('set to 30%',.3),('Turn the music right down.',0),('Half volume.',.5)]:
+            with self.subTest(heard=heard):
+                self.runtime.set_volume.reset_mock()
+                result=await self.relay.process(self.turn(heard))
+                self.runtime.set_volume.assert_awaited_once_with(self.runtime.profiles[0],level,context=unittest.mock.ANY)
+                self.assertEqual(result.response.speech['plain']['speech'],'')
+        self.hass.services.async_call.assert_not_awaited()
+        self.runtime.ducking.turn_over.assert_called_with([PE])
+    async def test_full_volume_is_the_limit_and_a_number_above_it_is_said(self):
+        self.with_levels()
+        self.assertEqual((await self.relay.process(self.turn('Full volume.'))).response.speech['plain']['speech'],'')
+        self.runtime.set_volume.assert_awaited_with(self.runtime.profiles[0],1.0,context=unittest.mock.ANY)
+        self.assertEqual((await self.relay.process(self.turn('Set the volume to 90.'))).response.speech['plain']['speech'],"Volume 70 is the highest I'll set.")
+        self.assertEqual((await self.relay.process(self.turn('Volume 150.'))).response.speech['plain']['speech'],'The volume goes from 0 to 100.')
+        self.assertEqual(self.runtime.set_volume.await_count,2,'150 sets nothing')
+        self.hass.services.async_call.assert_not_awaited()
+    async def test_with_nothing_playing_a_level_that_names_the_volume_is_set_and_said(self):
+        self.with_levels('idle')
+        self.assertEqual((await self.relay.process(self.turn('Set the volume to 30.'))).response.speech['plain']['speech'],'Volume 30.')
+        self.runtime.ducking.turn_over.assert_not_called()
+        for heard in ('Set to 30 percent.','Turn it right down.','Turn it up by ten.','Turn it up a lot.'):
+            with self.subTest(heard=heard):
+                self.runtime.set_volume.reset_mock();self.runtime.step_volume.reset_mock()
+                await self.relay.process(self.turn(heard))
+                self.runtime.set_volume.assert_not_awaited();self.runtime.step_volume.assert_not_awaited()
+                self.assertEqual(self.hass.services.async_call.await_args.args[2]['prompt'],heard,'left to the model')
+    async def test_amounts_and_a_lot_move_by_points_or_three_steps(self):
+        self.with_levels()
+        for heard,args,kwargs in [('Turn it up by ten.',(1,),{'points':10}),('Turn the volume down by twenty percent.',(-1,),{'points':20}),
+                                  ('A lot louder.',(1,),{'steps':3}),('Turn the music down a lot.',(-1,),{'steps':3})]:
+            with self.subTest(heard=heard):
+                self.runtime.step_volume.reset_mock()
+                self.assertEqual((await self.relay.process(self.turn(heard))).response.speech['plain']['speech'],'')
+                self.runtime.step_volume.assert_awaited_once_with(self.runtime.profiles[0],*args,context=unittest.mock.ANY,**kwargs)
+        self.hass.services.async_call.assert_not_awaited()
+    async def test_mute_pauses_the_music_and_unmute_plays_it_again(self):
+        self.with_levels()
+        self.assertEqual((await self.relay.process(self.turn('Mute.'))).response.speech['plain']['speech'],'')
+        self.runtime.music.assert_awaited_once_with(self.runtime.profiles[0],{'action':'pause'},unittest.mock.ANY)
+        self.runtime.music.reset_mock();self.runtime.music_playing.return_value=False
+        self.states['media_player.kitchen']=NS(state='paused',attributes={})
+        self.assertEqual((await self.relay.process(self.turn('Unmute the music.'))).response.speech['plain']['speech'],'')
+        self.runtime.music.assert_awaited_once_with(self.runtime.profiles[0],{'action':'resume'},unittest.mock.ANY)
+        self.hass.services.async_call.assert_not_awaited()
+    async def test_mute_with_nothing_playing_and_unmute_with_nothing_paused_go_to_the_model(self):
+        self.with_levels('idle')
+        self.states['media_player.kitchen']=NS(state='idle',attributes={})
+        for heard in ('Mute.','Unmute.'):
+            with self.subTest(heard=heard):
+                await self.relay.process(self.turn(heard))
+                self.assertEqual(self.hass.services.async_call.await_args.args[2]['prompt'],heard)
+        self.runtime.music.assert_not_awaited()
+    async def test_a_failed_level_is_said(self):
+        self.with_levels()
+        self.runtime.set_volume.side_effect=ValueError('This speaker is grouped with another room')
+        with self.assertLogs(relay_module._LOGGER,'WARNING'):
+            self.assertEqual((await self.relay.process(self.turn('Set the volume to 30.'))).response.speech['plain']['speech'],"Sorry, I couldn't change the volume.")
+        self.hass.services.async_call.assert_not_awaited()
+    async def test_a_level_for_another_room_or_speaker_goes_to_the_model(self):
+        self.with_levels()
+        for heard in ('Set the living room volume to 20.','Set the kitchen volume to 40.','Turn the TV volume to 20.'):
+            with self.subTest(heard=heard):
+                await self.relay.process(self.turn(heard))
+                self.assertEqual(self.hass.services.async_call.await_args.args[2]['prompt'],heard)
+        self.runtime.set_volume.assert_not_awaited()
 
     async def test_add_heard_as_at_is_sent_on_as_add_while_a_timer_runs(self):
         """2026-11-29: "Add 30 seconds on the timer" arrived as "At 30 seconds on the timer." and became a new timer."""

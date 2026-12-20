@@ -138,6 +138,105 @@ def volume_request(text):
     return (1 if up else -1), clear
 
 
+# "Set the volume to 30", "volume 50 percent", "turn it up by 10", "a lot louder", "full volume", "mute": done here like
+# the steps above (the owner's choices, 20 December 2026). A number is out of 100 as the Sonos app shows it, so
+# "volume 5" is five percent; "a lot" is three steps; "right down" is 0; nothing spoken goes above the profile's
+# volume_max (70); "mute" pauses the music and "unmute" plays it again. A phrase that names anything else (a room,
+# a speaker, the TV, the heating) does not match and goes to the model unchanged.
+VOLUME_TAIL = {'please', 'thanks', 'thank', 'you', 'now'}
+VOLUME_LOT = {'lot', 'lots', 'much', 'loads'}
+_SOUND = r'(?:the )?(?:music |radio |sonos |sound )?volume|(?:the )?(?:music|radio|sonos|sound)'
+_THING = rf'(?P<thing>{_SOUND}|it|this|that)'
+_ASK = r'(?:(?:can|could) you )?'
+_N = r'(?P<n>\d{1,3})(?P<pct> percent| per cent)?'
+VOLUME_FORMS = [
+    ('set', re.compile(rf'{_ASK}(?:(?:set|turn|put|change|make|bring) )?{_THING}(?: (?P<dir>up|down))? (?:to|at) {_N}')),
+    ('set', re.compile(rf'{_ASK}(?:set|turn|put|change) (?:up |down )?(?:to|at) {_N}')),
+    ('set', re.compile(rf'(?P<thing>volume)(?: (?:to|at))? {_N}')),
+    ('set', re.compile(rf'{_N} (?P<thing>volume)')),
+    ('half', re.compile(rf'{_ASK}(?:(?:set|turn|put) )?{_THING} (?:to |at )?half(?: way)?|(?P<thing2>half volume)')),
+    ('max', re.compile(rf'{_ASK}(?:(?:set|turn|put) )?{_THING} (?:to |on |at )?(?:full|max|maximum)|(?P<thing2>(?:full|max|maximum) volume)')),
+    ('max', re.compile(rf'{_ASK}turn {_THING} (?:all the way|right) up|{_ASK}turn (?:all the way|right) up (?P<thing2>{_SOUND})')),
+    ('min', re.compile(rf'{_ASK}(?:(?:set|turn|put) )?{_THING} (?:to |on |at )?(?:min|minimum)|(?P<thing2>(?:min|minimum) volume)')),
+    ('min', re.compile(rf'{_ASK}turn {_THING} (?:all the way|right) down|{_ASK}turn (?:all the way|right) down (?P<thing2>{_SOUND})')),
+    ('by', re.compile(rf'{_ASK}(?:(?:turn|put|move) )?{_THING} (?P<dir>up|down) (?:by )?{_N}')),
+    ('by', re.compile(rf'{_ASK}(?:turn|put|move) (?P<dir>up|down) (?P<thing>{_SOUND}) (?:by )?{_N}')),
+    ('max', re.compile(r'(?:full|max|maximum)|(?:turn )?(?:all the way|right) up')),
+    ('min', re.compile(r'(?:min|minimum)|(?:turn )?(?:all the way|right) down')),
+    ('mute', re.compile(rf'(?P<un>un ?)?mute(?: (?P<thing>{_SOUND}|it|this|that|everything))?')),
+]
+REPLY_VOLUME_SET = 'Volume {n}.'
+REPLY_VOLUME_CAPPED = "Volume {n} is the highest I'll set."
+REPLY_VOLUME_RANGE = 'The volume goes from 0 to 100.'
+
+
+def _numbers_as_digits(words):
+    """"Twenty five" -> "25", "a hundred" -> "100": speech-to-text writes a number either way."""
+    out = []
+    i = 0
+    while i < len(words):
+        w = words[i]
+        if w == 'hundred' or (w in ('a', 'one') and i + 1 < len(words) and words[i + 1] == 'hundred'):
+            i += 1 if w == 'hundred' else 2
+            out.append('100')
+            continue
+        if w in NUMBER_TENS:
+            value = NUMBER_TENS[w]
+            if i + 1 < len(words) and words[i + 1] in NUMBER_ONES and 0 < NUMBER_ONES[words[i + 1]] < 10:
+                value += NUMBER_ONES[words[i + 1]]
+                i += 1
+            out.append(str(value))
+        elif w in NUMBER_ONES:
+            out.append(str(NUMBER_ONES[w]))
+        else:
+            out.append(w)
+        i += 1
+    return out
+
+
+def volume_command(text):
+    """(kind, value, clear) for a volume request beyond a plain step, else None.
+
+    kind is set (value 0-100), max, by (signed points), steps (signed count), mute, unmute or range (a number above
+    100). clear: the phrase names the sound; "set it to 30 percent" and "turn it right down" do not, and count
+    only while music is playing.
+    """
+    words = normalise(re.sub(r'%', ' percent', text or '')).split()
+    while len(words) > 1 and words[0] in STOP_LEAD:
+        words = words[1:]
+    while len(words) > 1 and words[-1] in VOLUME_TAIL:
+        words = words[:-1]
+    if not words or len(words) > MAX_VOLUME_WORDS + 2:
+        return None
+    if set(words) & VOLUME_LOT:
+        rest = [w for w in words if w not in VOLUME_LOT and w != 'a']
+        step = volume_request(' '.join(rest)) if rest else None
+        return ('steps', 3 * step[0], step[1]) if step else None
+    phrase = ' '.join(_numbers_as_digits(words))
+    for kind, form in VOLUME_FORMS:
+        m = form.fullmatch(phrase)
+        if not m:
+            continue
+        found = m.groupdict()
+        thing = found.get('thing') or found.get('thing2') or ''
+        clear = thing not in ('', 'it', 'this', 'that')
+        if kind == 'set' and not found.get('pct') and 'volume' not in thing and not found.get('dir'):
+            # "Set it to 30" could be anything, and "turn the radio to 4" or "put the radio on 2" is a station.
+            # A level needs the word volume, a percentage or a direction ("turn the music down to 20").
+            return None
+        if kind == 'mute':
+            return ('unmute' if found.get('un') else 'mute', None, True)
+        if kind in ('set', 'by'):
+            n = int(found['n'])
+            if n > 100:
+                return ('range', None, clear)
+            if kind == 'by' and n == 0:
+                return None
+            return ('set', n, clear) if kind == 'set' else ('by', n if found['dir'] == 'up' else -n, clear)
+        return {'half': ('set', 50, clear), 'max': ('max', None, clear), 'min': ('set', 0, clear)}[kind]
+    return None
+
+
 def looks_like_hint_list(text):
     """True for a transcript that is speech-to-text's hint list rather than a request."""
     return (text or '').count(',') >= HINT_LIST_COMMAS and len(normalise(text).split()) >= HINT_LIST_WORDS
@@ -248,6 +347,11 @@ class Relay:
         wanted = volume_request(text)
         if wanted and (wanted[1] or self.runtime.music_playing(p)):
             return self.reply(user_input, await self.step_volume(p, wanted[0], text, user_input))
+        command = volume_command(text)
+        if command:
+            speech = await self.change_volume(p, command, text, user_input)
+            if speech is not None:
+                return self.reply(user_input, speech)
         added = heard_as_add(text)
         if added and self.runtime.timers(p):
             _LOGGER.info('Echo Experience relay: %r taken as %r for %s', text, added, p['id'])
@@ -279,6 +383,49 @@ class Relay:
         else:
             _LOGGER.info('Echo Experience relay: %r taken as volume %s for %s (%s)', text, result['direction'], p['id'], result['status'])
             speech = REPLY_VOLUME_LIMIT[direction] if result['status'] == 'at_limit' else '' if result['playing'] else REPLY_VOLUME[direction]
+        if not speech:
+            self.turn_over(p)
+        route = self.runtime.stop_route
+        return await route.voice_on_echo(user_input, speech) if speech and route else speech
+
+    async def change_volume(self, p, command, text, user_input):
+        """Carry out a volume_command and say what needs saying, as step_volume does. None: not for here after all
+        (mute with nothing playing, unmute with nothing paused, a level that does not name the sound with nothing
+        playing), and the request goes on unchanged."""
+        kind, value, clear = command
+        playing = self.runtime.music_playing(p)
+        if kind == 'mute' and not playing:
+            return None
+        if kind == 'unmute':
+            target = self.runtime.playback_target(p)
+            if getattr(self.hass.states.get(target), 'state', None) != 'paused' if target else True:
+                return None
+        if not clear and not playing and kind not in ('mute', 'unmute'):
+            return None
+        context = user_input.context
+        try:
+            if kind == 'range':
+                speech = REPLY_VOLUME_RANGE
+            elif kind in ('mute', 'unmute'):
+                await self.runtime.music(p, {'action': 'pause' if kind == 'mute' else 'resume'}, context)
+                speech = ''
+            elif kind in ('set', 'max'):
+                level = 1.0 if kind == 'max' else value / 100
+                result = await self.runtime.set_volume(p, level, context=context)
+                if result['capped'] and kind == 'set':
+                    speech = REPLY_VOLUME_CAPPED.format(n=result['volume'])
+                else:
+                    speech = '' if result['playing'] else REPLY_VOLUME_SET.format(n=result['volume'])
+            else:
+                direction = 1 if value > 0 else -1
+                amount = {'steps': abs(value)} if kind == 'steps' else {'points': abs(value)}
+                result = await self.runtime.step_volume(p, direction, context=context, **amount)
+                speech = REPLY_VOLUME_LIMIT[direction] if result['status'] == 'at_limit' else '' if result['playing'] else REPLY_VOLUME[direction]
+        except Exception as err:  # noqa: BLE001 - a speaker that is away or refuses
+            _LOGGER.warning('Echo Experience relay: could not change the volume for %s: %s', p['id'], err)
+            speech = REPLY_VOLUME_FAILED
+        else:
+            _LOGGER.info('Echo Experience relay: %r taken as volume %s %s for %s', text, kind, value, p['id'])
         if not speech:
             self.turn_over(p)
         route = self.runtime.stop_route

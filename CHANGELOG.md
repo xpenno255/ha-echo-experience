@@ -1,5 +1,14 @@
 # Changes
 
+## 0.28.0 - Volume levels, amounts, a volume limit and mute
+
+- Say a level to a relay input ("Set the volume to 30", "Volume 50 percent", "Set to 30%", "Half volume") and the room's speakers are all set to that level without the language model. A number is a percentage as the Sonos app shows it, so "volume 5" is 5 percent. "Turn it up by 10" moves 10 points, "a lot louder" or "much quieter" moves three steps, and "turn the music right down" goes to 0.
+- Nothing spoken sets the speakers above the profile's new `volume_max`, 0.7 by default. "Full volume" sets 70 percent, "set the volume to 90" sets 70 and says so, and "turn it up" stops at 70. A speaker set higher from the Sonos app keeps its level and can still be turned down. The model's own volume action and its louder and quieter steps follow the same limit, and a level the model sets now applies to all the room's speakers.
+- "Mute" pauses the music while it plays and "unmute" plays it again while it is paused. Otherwise the request continues to the conversation agent.
+- Requests that name another room, a speaker, the TV or another device still go to the conversation agent. "Set it to 30 percent" and other requests that do not name the volume or the music are handled only while music plays. A number needs the word "volume", "percent" or a direction ("turn the music down to 20"), so "put the radio on 2" stays a station request.
+- A level said while the music is lowered for the voice now becomes the level the music returns to. A speaker that reports its lowered level late is still corrected afterwards.
+- Restart Core after installing. Set `volume_max` (0.05 to 1, in whole percentages) per profile in `echo_experience.json` to change the limit.
+
 ## 0.27.0 - The temperature with no place named includes outdoors
 
 - "What's the temperature?" now gives the room's temperature followed by the outdoor temperature, for example "The kitchen is 20 degrees Celsius, and it's 3 degrees Celsius outside." The outdoor reading must be exposed to Assist or covered by the kitchen readings setting; otherwise, or if it is missing or not in Celsius, the answer gives the room alone. "What's the temperature in here?" still gives only the room. If the room's reading is unavailable, the whole question continues to the conversation agent.

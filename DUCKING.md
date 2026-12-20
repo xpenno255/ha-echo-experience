@@ -49,7 +49,11 @@ so a late report of the ducked level is corrected too (0.13.1).
 
 A louder or quieter request ("turn it up") made while a speaker is ducked moves the
 recorded original level by the profile's `volume_step` instead of the ducked one, so
-the speaker returns one step from where it was. See the README, "Louder and quieter".
+the speaker returns one step from where it was. A level said during the turn ("set the
+volume to 30", "full volume") likewise becomes the level the speaker returns to (0.28.0).
+The level from before the duck is kept apart from the level to return to, so a speaker
+that reports its duck late is still corrected after its return level has changed. See the
+README, "Louder and quieter".
 
 This is speaker-volume ducking, not a pause or Sonos snapshot/restore operation.
 It does not modify playback queues or groups. Existing Kiosk ducking can continue
