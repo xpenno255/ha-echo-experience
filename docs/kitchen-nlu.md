@@ -36,6 +36,7 @@ All options default to off on first installation and persist across restarts. Se
 | "Will it rain this afternoon?", "What's the weather tonight?" or "Is it going to rain later?" | Uses the hourly rows inside that part of the day. Also accepts "this morning", "this evening", "later today" and "tomorrow morning", "afternoon", "evening" or "night". |
 | "What's the living room temperature?" | Reads one matching Assist-exposed thermostat. |
 | "What's the temperature in here?" | Reads the requesting room's temperature. |
+| "What's the temperature?" | Reads the requesting room's temperature, then the outdoor temperature (`sensor.met_office_weoley_castle_temperature`) when that reading is allowed and valid. A missing outdoor reading leaves only the room; a missing room reading sends the whole question to Echo Home. |
 | "How cold is it outside?" or "What does it feel like outside?" | Reads the outdoor or apparent temperature in Celsius. |
 | "What's the hot water temperature?" or "How hot is the hot water?" | Reads the cylinder's current temperature (`current_temperature` of `water_heater.dhw_controller`) in Celsius. Whether the hot water is on, the boost and the target temperature continue to Echo Home. |
 | "How much power are we using?" or "How much solar are we generating?" | Reports current watts. Solar requires all four inputs. |

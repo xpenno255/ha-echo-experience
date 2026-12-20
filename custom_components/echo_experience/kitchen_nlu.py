@@ -320,6 +320,10 @@ def recognize(text, room="kitchen", music=False):
         if target == room:
             return "temperature.room", None
         return "temperature.other", target
+    # "What's the temperature?" names no place: the room's reading, then the outdoor one (the owner's choice,
+    # 20 December 2026). "In here" and "in this room" stay the room alone.
+    if re.fullmatch(rf"{WHAT}(?:current )?temperature", words):
+        return "temperature.room", "with_outside"
     if re.fullmatch(
         rf"{WHAT}(?:current )?temperature(?: in (?:here|this room))?|how (?:warm|cold|hot) is it (?:in here|in this room)",
         words,
@@ -871,6 +875,17 @@ class RoomPilot:
             status = state(light).state
             if status in ("on", "off"):
                 return f"The {self.room} lights are {status}."
+        if kind == "temperature.room" and value == "with_outside":
+            # The room's answer decides: if it cannot be given, Echo Home answers the whole question. A missing
+            # or bad outdoor reading only leaves the outdoor half out.
+            here = self.read(profile, kind, None, user)
+            if not here:
+                return None
+            try:
+                outside = number(OUTSIDE, "\u00b0C")
+            except (Defer, ValueError):
+                return here
+            return f"{here.removesuffix('.')}, and it's {outside:g} degrees Celsius outside."
         if kind == "temperature.room" and self.area != "kitchen":
             kind, value = "temperature.other", self.room
         if kind == "temperature.room" and self.household_readings:

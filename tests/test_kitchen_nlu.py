@@ -383,6 +383,42 @@ class PilotTests(IsolatedAsyncioTestCase):
         self.assertNotIn("1210 watts", str(self.pilot.telemetry.recent(256)))
         self.r.execute.assert_not_awaited()
 
+    async def test_temperature_with_no_place_adds_outdoors(self):
+        self.sensor(nlu.OUTSIDE, 2.5, "\u00b0C")
+        both = "The kitchen is 19.5 degrees Celsius, and it's 2.5 degrees Celsius outside."
+        for phrase in (
+            "What's the temperature?",
+            "What is the temperature",
+            "Alexa, what's the current temperature?",
+            "Tell me the temperature.",
+        ):
+            self.assertEqual(await self.say(phrase), both, phrase)
+            self.assertEqual(self.pilot.last["intent"], "temperature.room")
+        for phrase in ("What's the temperature in here?", "What's the temperature in this room?"):
+            self.assertEqual(await self.say(phrase), "The kitchen is 19.5 degrees Celsius.", phrase)
+        # A bad or hidden outdoor reading leaves only the outdoor half out.
+        for bad in ("nan", "inf", "unknown", "unavailable", "warm"):
+            self.sensor(nlu.OUTSIDE, bad, "\u00b0C")
+            self.assertEqual(await self.say("What's the temperature?"), "The kitchen is 19.5 degrees Celsius.")
+        self.sensor(nlu.OUTSIDE, 2.5, "\u00b0F")
+        self.assertEqual(await self.say("What's the temperature?"), "The kitchen is 19.5 degrees Celsius.")
+        self.sensor(nlu.OUTSIDE, 2.5, "\u00b0C")
+        self.expose.side_effect = lambda hass, assistant, entity: entity != nlu.OUTSIDE
+        self.assertEqual(await self.say("What's the temperature?"), "The kitchen is 19.5 degrees Celsius.")
+        self.expose.side_effect = None
+        self.hass.auth.async_get_user.return_value = NS(
+            permissions=NS(check_entity=lambda e, policy: e != nlu.OUTSIDE)
+        )
+        self.assertEqual(
+            await self.say("What's the temperature?", user="restricted"), "The kitchen is 19.5 degrees Celsius."
+        )
+        self.hass.auth.async_get_user.return_value = None
+        # No room reading: Echo Home answers the whole question, never the outdoor half alone.
+        self.states["climate.kitchen"].attributes["current_temperature"] = float("nan")
+        self.assertIsNone(await self.say("What's the temperature?"))
+        self.assertEqual(self.pilot.counts["fallback"], 1)
+        self.r.execute.assert_not_awaited()
+
     def water(self, current, unit="°C", state="auto"):
         self.states[nlu.HOT_WATER] = NS(
             state=state,
@@ -1170,6 +1206,11 @@ class RoomTests(ListBase):
             )
             self.assertIn(room, await self.say("Which room am I in?", area))
             self.assertIn(room, await self.say("What's the temperature in here?", area))
+            # Outside the kitchen the outdoor reading needs Assist exposure like any other; here it is hidden.
+            self.states[nlu.OUTSIDE] = NS(state="4", attributes={"unit_of_measurement": "\u00b0C"})
+            self.assertEqual(
+                await self.say("What's the temperature?", area), f"The {room} is 18 degrees Celsius."
+            )
             self.assertIn(room, await self.say("Are the lights on?", area))
             for phrase in ("Turn on the lights", f"Turn off the {room} lights"):
                 self.assertEqual(await self.say(phrase, area), "OK.")
@@ -1181,7 +1222,7 @@ class RoomTests(ListBase):
             self.assertIsNone(await self.say("Turn on the kitchen lights", area))
             self.assertIsNone(await self.say("Why is the sky blue?", area))
             self.assertEqual(
-                self.r.pilots[area].counts, dict(direct=5, fallback=2, failed=0)
+                self.r.pilots[area].counts, dict(direct=6, fallback=2, failed=0)
             )
         self.assertEqual(self.r.assist_power.await_count, 8)
         self.assertEqual(self.r.pilot.counts["direct"], 0)

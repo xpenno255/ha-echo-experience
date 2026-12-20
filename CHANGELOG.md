@@ -1,5 +1,10 @@
 # Changes
 
+## 0.27.0 - The temperature with no place named includes outdoors
+
+- "What's the temperature?" now gives the room's temperature followed by the outdoor temperature, for example "The kitchen is 20 degrees Celsius, and it's 3 degrees Celsius outside." The outdoor reading must be exposed to Assist or covered by the kitchen readings setting; otherwise, or if it is missing or not in Celsius, the answer gives the room alone. "What's the temperature in here?" still gives only the room. If the room's reading is unavailable, the whole question continues to the conversation agent.
+- Restart Core after installing. Existing room and sensor access settings carry over.
+
 ## 0.26.0 - Local hot water temperature and two more timer phrasings
 
 - Ask "What's the hot water temperature?" or "How hot is the hot water?" in any room with local NLU enabled. The answer is the cylinder's current temperature from `water_heater.dhw_controller`, which must be exposed to Assist or covered by the kitchen readings setting. Whether the hot water is on, the boost, the target temperature and any missing, non-Celsius or implausible reading continue to the conversation agent.
