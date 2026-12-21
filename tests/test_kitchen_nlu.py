@@ -1605,6 +1605,19 @@ class RoomTests(ListBase):
                     self.assertEqual(on[0], "music.play", text)
                     self.assertIsNone(off, text)
 
+    def test_the_action_forms_offer_every_option(self):
+        import pathlib
+        import yaml
+
+        forms = yaml.safe_load(
+            (pathlib.Path(nlu.__file__).parent / "services.yaml").read_text()
+        )
+        with patch.object(nlu, "async_register_admin_service") as register:
+            nlu.RoomPilot(self.r).register(Mock())
+        for call in (self.register.call_args, register.call_args):
+            options = {str(k) for k in call.kwargs["schema"].schema}
+            self.assertEqual(set(forms[call.args[2]]["fields"]), options)
+
     async def test_local_music_setting_is_persisted_for_the_kitchen_only(self):
         await self.toggle(NS(data=dict(enabled=True, kitchen_local_music=True)))
         self.assertEqual(self.store.async_save.call_args.args[0], dict(enabled=True, kitchen_local_music=True))

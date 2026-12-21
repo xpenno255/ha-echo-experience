@@ -9,7 +9,12 @@ set_nlu:
         boolean:
     kitchen_household_readings:
       name: Kitchen household readings
-      description: Allow only the kitchen Show profile to read the additional temperature and energy sensors. Defaults to off.
+      description: Allow only the kitchen Show profile to read the additional temperature and energy sensors. Leaving this out turns it off.
+      selector:
+        boolean:
+    kitchen_local_music:
+      name: Kitchen local music
+      description: Handle requests for an artist, album or track in the kitchen without the language model. Leaving this out turns it off.
       selector:
         boolean:
 set_kitchen_nlu:
@@ -23,7 +28,12 @@ set_kitchen_nlu:
         boolean:
     household_readings:
       name: Kitchen household readings
-      description: Allow the kitchen pilot to read its fixed kitchen and outdoor temperature, solar, grid, load and battery sensors even when hidden from Assist. User read permissions still apply. Defaults to off.
+      description: Allow the kitchen pilot to read its fixed kitchen and outdoor temperature, solar, grid, load and battery sensors even when hidden from Assist. User read permissions still apply. Leaving this out turns it off.
+      selector:
+        boolean:
+    local_music:
+      name: Kitchen local music
+      description: Handle requests for an artist, album or track in the kitchen without the language model. Leaving this out turns it off.
       selector:
         boolean:
 dismiss_timer:

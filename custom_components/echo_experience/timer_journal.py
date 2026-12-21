@@ -7,7 +7,9 @@ has are started again with the time they have left, once the Echo's voice device
 Home Assistant was down is announced on the Echo instead of being dropped. Either way the Echo is first told the
 old timer is gone, because a Kiosk keeps its own copy until Home Assistant says so.
 
-A reload of the integration restores nothing: the timers are still in Home Assistant then.
+A reload of the integration restores nothing: the timers are still in Home Assistant then. A reload of the voice
+device's own entry (ESPHome, from Home Assistant 2026.12) does lose them, because its timer list entity is replaced
+by an empty one. The journal remembers the entity it read, and brings back what still ran in it.
 """
 import asyncio
 import logging
@@ -52,6 +54,7 @@ class TimerJournal:
         self.lock = asyncio.Lock()
         self.unsubscribers = []
         self.restoring = None
+        self.lists = {}
 
     # ---- what is running now ----------------------------------------------------------------
     def live(self):
@@ -65,11 +68,35 @@ class TimerJournal:
         for timer in manager.timers.values():
             if timer.device_id not in owners:
                 continue
-            left = timer.seconds_left
-            active = bool(timer.is_active)
-            records.append({'id': timer.id, 'profile': owners[timer.device_id], 'device_id': timer.device_id,
-                            'name': timer.name, 'is_active': active, 'seconds_left': left,
-                            'ends_at': now + left if active else None, 'created_seconds': timer.created_seconds})
+            records.append(self.record(timer, owners[timer.device_id], now + timer.seconds_left))
+        return records
+
+    @staticmethod
+    def record(timer, profile, ends_at):
+        active = bool(timer.is_active)
+        return {'id': timer.id, 'profile': profile, 'device_id': timer.device_id, 'name': timer.name,
+                'is_active': active, 'seconds_left': timer.seconds_left, 'ends_at': ends_at if active else None,
+                'created_seconds': timer.created_seconds}
+
+    def lost(self):
+        """Timers that still ran in a timer list Home Assistant has since removed or replaced; each is told once."""
+        manager = self.runtime.timer_manager()
+        list_for = getattr(manager, 'list_for', None)
+        if list_for is None:
+            return []
+        records = []
+        for p in self.runtime.profiles:
+            for ident in identities(p):
+                device_id = ident['device_id']
+                before, now = self.lists.get(device_id), list_for(device_id)
+                self.lists[device_id] = now
+                if before is None or before is now:
+                    continue
+                try:
+                    records.extend({**self.record(timer, p['id'], ends_at), 'reloaded': True}
+                                   for timer, ends_at in manager.running_in(before, device_id))
+                except Exception as err:  # noqa: BLE001 - an unknown layout must not stop the journal
+                    _LOGGER.warning('Echo Experience: could not read the timers lost by a reload: %s', err)
         return records
 
     @staticmethod
@@ -92,6 +119,11 @@ class TimerJournal:
             records = self.live()
             if records is None:
                 return
+            if lost := self.lost():
+                _LOGGER.info('Echo Experience: %d timer(s) to bring back after the voice device was reloaded', len(lost))
+                self.pending.extend(lost)
+            if self.pending and not force and (self.restoring is None or self.restoring.done()):
+                self.restoring = self.hass.async_create_task(self.restore(), 'Echo Experience timer restore')
             # Timers still waiting to be restored are kept until they are, so a second restart cannot lose them.
             wanted = [*records, *self.pending]
             if not force and self.same(wanted, self.saved):
@@ -163,6 +195,8 @@ class TimerJournal:
 
     async def restore_one(self, manager, record):
         name = record.get('name')
+        if record.get('reloaded') and record.get('id') in manager.timers:
+            return  # its list could not be read for a moment and was never gone
         # The Echo still shows its own copy of the timer Home Assistant forgot; without this there would be two.
         native.forget_timer(manager, record['device_id'], record.get('id'), name, record.get('created_seconds'))
         try:
@@ -184,14 +218,15 @@ class TimerJournal:
             _LOGGER.warning('Echo Experience: could not bring back the %s: %s', f'{name} timer' if name else 'timer', err)
 
     async def missed(self, record, late):
-        """It ran out while Home Assistant was down. Its alarm never sounded, so say so on the Echo."""
+        """It ran out while Home Assistant or its voice device was down. Its alarm never sounded, so say so on the Echo."""
         name = record.get('name')
-        _LOGGER.warning('Echo Experience: the %s finished %d s ago, while Home Assistant was down', f'{name} timer' if name else 'timer', late)
+        _LOGGER.warning('Echo Experience: the %s finished %d s ago, while it could not ring', f'{name} timer' if name else 'timer', late)
         if late > MISSED_MAX:
             return
         p = self.runtime.profile(record.get('profile'))
         ident = match_identity(p, device_id=record['device_id']) if p else None
         if not native.satellite_up(self.hass, ident):
             return
-        message = f"Your {name + ' ' if name else ''}timer finished {ago(late)}, while Home Assistant was restarting."
+        cause = 'this Echo was reconnecting' if record.get('reloaded') else 'Home Assistant was restarting'
+        message = f"Your {name + ' ' if name else ''}timer finished {ago(late)}, while {cause}."
         await self.hass.services.async_call('assist_satellite', 'announce', {'entity_id': ident['satellite'], 'message': message}, blocking=False)

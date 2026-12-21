@@ -137,6 +137,73 @@ class JournalTest(unittest.IsolatedAsyncioTestCase):
             await j.async_start();await self.settle()
         self.assertEqual([s[2] for s in self.manager.started],['good'])
 
+    def reloadable(self,*items):
+        """The kitchen's native device with a timer list entity, as Home Assistant 2026.12 keeps it."""
+        from datetime import datetime,timedelta,timezone
+        from custom_components.echo_experience.timer_bridge import Timers
+        def item(id,left,name=None,status='active'):
+            return NS(timer_id=id,name=name,status=status,remaining_at=lambda now:timedelta(seconds=left),total_duration=timedelta(seconds=600),created_duration=timedelta(seconds=600),
+                      finishes_at=datetime.fromtimestamp(self.now+left,timezone.utc) if status=='active' else None)
+        test=self
+        class List:
+            def __init__(self,*items):self.timers=list(items);self._entry_data=NS(available=True,client=Mock())
+            async def async_create_timer(self,*,name,duration):
+                id='new%d'%(len(self.timers)+1);self.timers.append(item(id,duration.total_seconds(),name));test.created.append((name,duration.total_seconds()));return id
+            async def async_pause_timer(self,id):next(t for t in self.timers if t.timer_id==id).status='paused'
+        self.created=[];self.List=List;self.item=item;self.list=List(*[item(*i) for i in items])
+        bridge=Timers(self.hass,None,['dev-ks']);bridge.list_for=lambda device:self.list if device=='dev-ks' else None
+        self.runtime.timer_manager=lambda:bridge
+
+    async def test_a_reload_of_the_voice_device_brings_its_timers_back(self):
+        self.hass.state=CoreState.running
+        self.reloadable(('a',300,'pasta'),('b',90,None,'paused'),('c',0,'done','finished'),('d',0,'dropped','cancelled'))
+        j=self.journal();await j.async_start()
+        self.list=None  # unloaded
+        await j.save()
+        self.assertEqual(sorted(r['id'] for r in self.stored['timers']),['a','b'],'the lost timers stay in the journal')
+        self.list=self.List();self.now+=20  # set up again, empty
+        await self.settle()
+        self.assertEqual([c[0] for c in self.created],['pasta',None],'neither the finished nor the cancelled timer returns')
+        self.assertLessEqual(self.created[0][1],280);self.assertEqual(self.created[1][1],90)
+        self.assertEqual([t.status for t in self.list.timers],['active','paused'])
+        self.assertEqual([c.args[1] for c in self.list._entry_data.client.send_voice_assistant_timer_event.call_args_list],['a','b'],'the Echo drops its old copies')
+        for _ in range(3):await j.save();await self.settle()
+        self.assertEqual(len(self.created),2,'brought back once only')
+        self.assertEqual(sorted(r['id'] for r in self.stored['timers']),['new1','new2'])
+
+    async def test_a_reload_between_two_checks_is_noticed(self):
+        self.hass.state=CoreState.running
+        self.reloadable(('a',300,'pasta'))
+        j=self.journal();await j.async_start()
+        self.list=self.List();await j.save();await self.settle()
+        self.assertEqual([c[0] for c in self.created],['pasta'])
+
+    async def test_a_cancelled_timer_in_the_same_list_does_not_return(self):
+        self.hass.state=CoreState.running
+        self.reloadable(('a',300,'pasta'))
+        j=self.journal();await j.async_start()
+        self.list.timers[0].status='cancelled';await j.save();await self.settle()
+        self.assertEqual((self.created,self.stored['timers']),([],[]))
+        self.list=self.List();await j.save();await self.settle()
+        self.assertEqual(self.created,[],'nor after a later reload')
+
+    async def test_a_list_that_only_disappears_for_a_moment_is_not_doubled(self):
+        self.hass.state=CoreState.running
+        self.reloadable(('a',300,'pasta'));kept=self.list
+        j=self.journal();await j.async_start()
+        self.list=None;await j.save();self.list=kept;await self.settle()
+        self.assertEqual(self.created,[]);self.assertEqual([r['id'] for r in self.stored['timers']],['a'])
+
+    async def test_a_timer_that_ran_out_during_a_reload_is_announced(self):
+        self.hass.state=CoreState.running
+        self.reloadable(('a',30,'pasta'))
+        j=self.journal();await j.async_start()
+        self.list=self.List();self.now+=100
+        with self.assertLogs(timer_journal._LOGGER,'WARNING'):
+            await j.save();await self.settle()
+        self.assertEqual(self.created,[])
+        self.assertEqual(self.hass.services.async_call.await_args.args[2]['message'],'Your pasta timer finished a minute ago, while this Echo was reconnecting.')
+
     def test_ago(self):
         self.assertEqual([ago(s) for s in (5,60,95,185,3000)],['less than a minute ago','a minute ago','2 minutes ago','3 minutes ago','50 minutes ago'])
 

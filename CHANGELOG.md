@@ -1,5 +1,14 @@
 # Changes
 
+## 0.28.2 - Timers through a device reload, and faults that no longer spread
+
+- Reloading the ESPHome entry of an Echo's voice device no longer loses its timers. From Home Assistant 2026.12 that reload empties the device's timer list. The timers that were still running or paused are now started again with the time left, usually within a minute, and one that ran out meanwhile is announced on the Echo. Cancelled and finished timers do not return.
+- Echo Home keeps its music, timer, light and answer tools while HomeGuide's server is down or still starting. Only the appliance manuals are missing until it is back; previously every request that needed the language model failed.
+- A Kiosk that does not respond to its now-playing or screensaver switch no longer makes a completed action, such as starting a timer, report that it failed. The failure is logged instead.
+- The Echo's page keeps its scroll position when it updates in the background, and the volume slider is no longer replaced while it is being dragged.
+- The forms of `echo_experience.set_nlu` and `echo_experience.set_kitchen_nlu` now show the kitchen local music option. As before, an option left out is turned off, and the forms say so.
+- Restart Core after installing, while no timer is running, and refresh the Echo's page. No settings change.
+
 ## 0.28.1 - "The room lights" in a room called "... room"
 
 - "Turn on the room lights" heard by a voice device in the living room now switches the living room lights, the same as "turn on the lights". Speech recognition can drop the first word of "living room lights" when someone else keeps talking after the request, which previously ended in "The action failed. Say which room". The same applies to any area whose name ends in "room", to "off", and to "Are the room lights on?".

@@ -732,6 +732,40 @@ class VolumeStepTest(unittest.IsolatedAsyncioTestCase):
   self.assertEqual(self.volumes(),[('media_player.left',.7),('media_player.right',.58)],'after the step down above')
   self.assertIn('steps 3',tool.description);self.assertIn('"Mute" means pause',tool.description)
 
+class HelperFailureTest(unittest.IsolatedAsyncioTestCase):
+ """Something beside the request is broken: the request itself still works."""
+ asyncSetUp,set=VolumeStepTest.asyncSetUp,VolumeStepTest.set
+ async def test_homeguide_being_down_leaves_this_echos_own_tools(self):
+  import sys
+  from unittest.mock import patch
+  from homeassistant.config_entries import ConfigEntryState
+  asked=[]
+  class HomeGuideAPI:
+   def __init__(self,hass,entry):self.entry=entry
+   async def async_get_api_instance(self,context):
+    asked.append(self.entry.entry_id)
+    return NS(tools=[NS(name='guide_'+self.entry.entry_id,description='',parameters=None)]) if self.entry.entry_id=='good' else self.entry.runtime_data
+  entries=[NS(entry_id='starting',state=ConfigEntryState.SETUP_RETRY),NS(entry_id='broken',state=ConfigEntryState.LOADED),NS(entry_id='good',state=ConfigEntryState.LOADED)]
+  hass=NS(config_entries=NS(async_entries=lambda d:entries if d=='homeguide' else []))
+  with patch.dict(sys.modules,{'custom_components.homeguide':NS(),'custom_components.homeguide.api':NS(HomeGuideAPI=HomeGuideAPI)}),self.assertLogs(module._LOGGER,'ERROR'):
+   api=await module.ExperienceAPI(hass,self.runtime).async_get_api_instance(NS(device_id='device-kitchen'))
+  names=[t.name for t in api.tools]
+  self.assertIn('echo_music',names);self.assertIn('echo_timer',names)
+  self.assertEqual(asked,['broken','good'],'an entry that is not loaded is not asked')
+  self.assertEqual([type(t).__name__ for t in api.tools].count('GuideTool'),1,'a working HomeGuide still counts')
+ async def test_a_kiosk_that_cannot_be_woken_does_not_fail_the_action(self):
+  self.kitchen.update(kiosk_now_playing='switch.now_playing',kiosk_screensaver='switch.screensaver')
+  self.hass.states.is_state=lambda e,s:s=='on' and e.startswith('switch.')
+  called=[]
+  async def call(domain,service,data,**kw):
+   called.append(data['entity_id'])
+   raise RuntimeError('not connected')
+  self.hass.services.async_call=AsyncMock(side_effect=call)
+  with self.assertLogs(module._LOGGER,'WARNING') as logs:
+   result=await self.runtime.publish(self.kitchen,'timers',{'status':'started'})
+  self.assertEqual(called[:2],['switch.now_playing','switch.screensaver'],'one failure does not skip the other')
+  self.assertTrue(result);self.assertIn('switch.screensaver',''.join(logs.output))
+
 class SetupTest(unittest.IsolatedAsyncioTestCase):
  """async_setup_entry wires the shipped card, dashboard and stop route, and never lets one failure break the rest."""
  async def asyncSetUp(self):

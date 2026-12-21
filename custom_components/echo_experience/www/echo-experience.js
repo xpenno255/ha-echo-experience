@@ -47,6 +47,10 @@ const dismissNativeAlert = async (doc=document) => {
   for(let i=0;i<6&&alertPresent(doc);i++)await wait(150);
   return !alertPresent(doc);
 };
+// Regions that scroll by themselves. Every update rebuilds the page, so their position is carried over by hand.
+const scrollers = '.view-body,.answer-card,.answer-q,.answer-scroll,.sources,.timer-grid,.timer-strip,.hour-list';
+// A drag whose end was never reported stops holding updates back after this long without movement.
+const DRAG_STALE = 10000;
 const routes = [['home','Home','home-outline'],['music','Music','music'],['weather','Weather','weather-partly-cloudy'],['guide','HomeGuide','book-open-page-variant-outline','Guide'],['controls','Controls','tune-variant']];
 const moreRoutes = [['timers','Timers','timer-outline'],['answer','Conversions','calculator-variant-outline']];
 const STYLES = ['wash','colour','bleed'];
@@ -101,7 +105,7 @@ class EchoExperienceCard extends HTMLElement {
   // focused form keeps its text and the navigation never sits below a stale height.
   fit(){this.style?.setProperty?.('--echo-height',`${Math.max(400,window.innerHeight-this.getBoundingClientRect().top)}px`);}
   connectedCallback(){this._onResize=this._onResize||(()=>this.fit());window.addEventListener?.('resize',this._onResize);this.tickHandle=setInterval(()=>this.tick(),1000);this.refreshHandle=setInterval(()=>this.refresh(),60000);if(this._hass&&this.config)this.connect();}
-  disconnectedCallback(){if(this._onResize)window.removeEventListener?.('resize',this._onResize);clearInterval(this.tickHandle);clearInterval(this.refreshHandle);clearTimeout(this.retryHandle);this.watchReady(null);this._generation++;this.drop();this.connection=null;}
+  disconnectedCallback(){this.dragging=0;if(this._onResize)window.removeEventListener?.('resize',this._onResize);clearInterval(this.tickHandle);clearInterval(this.refreshHandle);clearTimeout(this.retryHandle);this.watchReady(null);this._generation++;this.drop();this.connection=null;}
   // While Home Assistant starts, the socket is back before this integration registers its commands ("Unknown command"),
   // and the socket library's own resubscribe after a restart can fail the same way. So: retry with backoff, subscribe
   // afresh on every reconnect, and clear the connection error once data arrives again.
@@ -363,12 +367,20 @@ class EchoExperienceCard extends HTMLElement {
     this.fit();
     // Never destroy an in-progress form edit on background state updates.
     if(this.shadowRoot.activeElement?.matches('input:not([type=range]),select')&&!this.busy)return;
+    // Nor pull the volume slider out from under a finger; the update is shown once it is let go.
+    if(this.dragging&&Date.now()-this.dragging<DRAG_STALE){this.renderOwed=true;return;}
+    this.dragging=0;this.renderOwed=false;
     // Restore keyboard focus only; a touch tap leaves nothing focused so idle views still return home.
     const fe=this.shadowRoot.activeElement,focused=fe?.matches?.(':focus-visible')?fe.dataset?.do:null;
     const data=this.data;
     const ambient=!!this.config.ambient,view=ambient?'home':this.view;
     const menu=this.menuOpen&&!ambient?`<div class="touch-menu" role="dialog" aria-label="More"><div class="panel-title">More ${this.button('Close','menu',icon('close'),'quiet')}</div>${moreRoutes.map(([v,n,i])=>this.button(n,`view:${v}`,`${icon(i)}<span>${n}</span>`,view===v?'selected':'')).join('')}${view==='music'?this.button('Speaker and search','playback',`${icon('speaker')}<span>Speaker and search</span>`):''}</div>`:'';
+    // Reading position survives an update of the same page; another view or a new answer starts at the top.
+    const page=`${view}:${this.result?.timestamp||''}`;
+    const scrolled=this.page===page?[...this.shadowRoot.querySelectorAll(scrollers)].map((el,i)=>[i,el.className,el.scrollTop,el.scrollLeft]).filter(([,,top,left])=>top||left):[];
+    this.page=page;
     this.shadowRoot.innerHTML=`<style>${styles}</style><ha-card><div class="shell view-${esc(view)} style-${this.musicStyle}${ambient?' ambient':''}">${data&&view==='music'?this.musicBackdrop():''}${this.error?`<div class="error" role="alert">${esc(this.error)} ${this.button('Dismiss error','dismiss-error',icon('close'))}</div>`:''}${data&&!ambient?this.timerStrip():''}<main>${!data?'<div class="empty"><p>Connecting to your Echo…</p></div>':({home:()=>this.home(),timers:()=>this.timers(),music:()=>this.music(),weather:()=>this.weather(),guide:()=>this.guide(),answer:()=>this.answer(),controls:()=>this.controls()}[view]||(()=>this.home()))()}</main>${!ambient?this.nav(view):''}${menu}${this.busy?'<div class="working" role="status">Working…</div>':''}</div></ha-card>`;
+    if(scrolled.length){const now=[...this.shadowRoot.querySelectorAll(scrollers)];for(const [i,name,top,left] of scrolled){const el=now[i]?.className===name?now[i]:now.find(x=>x.className===name);if(el){el.scrollTop=top;el.scrollLeft=left;}}}
     this.shadowRoot.querySelectorAll('[data-do]').forEach(b=>b.onclick=()=>this.click(b.dataset.do));
     // Artwork that fails to load is remembered (bounded) and replaced by the fallback on the next render.
     this.shadowRoot.querySelectorAll('img[data-art]').forEach(img=>img.onerror=()=>{if(this.failedArt.has(img.dataset.art))return;this.failedArt.add(img.dataset.art);if(this.failedArt.size>20)this.failedArt.delete(this.failedArt.values().next().value);this.render();});
@@ -380,9 +392,16 @@ class EchoExperienceCard extends HTMLElement {
     form('timer-form',v=>this.action('timer',{operation:'start',name:v.name||'Timer',seconds:Math.round(Number(v.minutes)*60),...(v.listener?{listener:v.listener}:{})}));
     form('music-form',v=>this.action('music',{action:'play',...v}));
     const speaker=this.shadowRoot.getElementById('speaker');if(speaker)speaker.onchange=()=>{const val=speaker.value;speaker.blur();this.action('music',{action:'select',speaker:val});};
-    const volume=this.shadowRoot.getElementById('volume');if(volume){volume.oninput=()=>{volume.style.setProperty('--fill',`${volume.value}%`);const out=volume.parentElement.querySelector('output');if(out)out.textContent=`${volume.value}%`;};volume.onchange=()=>this.action('music',{action:'volume',volume:Number(volume.value)});}
+    const volume=this.shadowRoot.getElementById('volume');if(volume){volume.onpointerdown=()=>this.startDrag();volume.oninput=()=>{if(this.dragging)this.dragging=Date.now();volume.style.setProperty('--fill',`${volume.value}%`);const out=volume.parentElement.querySelector('output');if(out)out.textContent=`${volume.value}%`;};volume.onchange=()=>{this.dragging=0;this.action('music',{action:'volume',volume:Number(volume.value)});};}
     // Keep keyboard focus on the same control after a re-render.
     if(focused){const again=this.shadowRoot.querySelector(`[data-do="${CSS.escape(focused)}"]`);if(again&&!again.disabled)again.focus();}
+  }
+  // The end is listened for on the window: the pointer may be let go anywhere. The slider's own change event comes
+  // around the same moment, so the owed update waits for it.
+  startDrag(){
+    this.dragging=Date.now();
+    const end=()=>{for(const e of ['pointerup','pointercancel'])window.removeEventListener?.(e,end,true);setTimeout(()=>{this.dragging=0;if(this.renderOwed)this.render();},0);};
+    for(const e of ['pointerup','pointercancel'])window.addEventListener?.(e,end,true);
   }
   click(value){if(this.config.ambient)return;const [type,action,id]=value.split(':');if(type==='hold-time'){this.holdMinutes=Number(action);this.touched=Date.now();this.render();return;}
     if(type==='hold'&&id){

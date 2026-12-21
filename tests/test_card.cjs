@@ -237,5 +237,19 @@ let ambient=new sandbox.Card();ambient.config={device:'kitchen',ambient:true};am
   c.click('hold-time:0');eq(c.click('hold:off:kitchen').minutes,null,'indefinite off');
   eq(c.click('hold:extend:kitchen').minutes,30,'extend the deadline');
   eq(c.click('hold:auto:kitchen').operation,'auto','resume normal lighting');}
+ {// The volume slider is not rebuilt under a finger, and the held update follows once it is let go.
+  const listeners={};sandbox.window.addEventListener=(e,f)=>{listeners[e]=f;};sandbox.window.removeEventListener=e=>{delete listeners[e];};
+  const c=new sandbox.Card();c.config={device:'kitchen'};c.fit=()=>{};let builds=0,nodes=[];
+  c.shadowRoot={activeElement:null,querySelectorAll:q=>q.startsWith('.view-body')?nodes:[],querySelector:()=>null,getElementById:()=>null,set innerHTML(v){builds++;nodes=nodes.map(n=>({className:n.className,scrollTop:0,scrollLeft:0}));}};
+  c.render();eq(builds,1,'an update draws');
+  c.startDrag();c.render();c.render();eq(builds,1,'updates wait during a drag');
+  listeners.pointerup();await new Promise(r=>setTimeout(r,5));eq(builds,2,'one update follows the release');eq(Object.keys(listeners).length,0,'release listeners are removed');
+  c.startDrag();c.dragging=Date.now()-11000;c.render();eq(builds,3,'a drag with no reported end does not freeze the card');
+  // Scroll position: kept for the same page, dropped for a new answer or another view.
+  c.view='answer';c.result={timestamp:1};c.render();nodes=[{className:'view-body',scrollTop:0,scrollLeft:0},{className:'answer-scroll',scrollTop:200,scrollLeft:0}];
+  c.render();eq(nodes[1].scrollTop,200,'an update keeps the reading position');eq(nodes[0].scrollTop,0);
+  c.result={timestamp:2};c.render();eq(nodes[1].scrollTop,0,'a new answer starts at the top');
+  nodes[1].scrollTop=90;c.view='guide';c.render();eq(nodes[1].scrollTop,0,'another view starts at the top');
+  delete sandbox.window.addEventListener;delete sandbox.window.removeEventListener;}
  console.log(`${56+added} frontend behaviour assertions passed`);
 })().catch(err=>{console.error(err);process.exit(1);});

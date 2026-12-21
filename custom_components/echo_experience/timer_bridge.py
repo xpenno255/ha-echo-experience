@@ -119,6 +119,16 @@ class Timers:
                 _warn_once('items', 'Echo Experience: the timers of %s cannot be read (%s)', getattr(entity, 'entity_id', device_id), err)
         return found
 
+    def running_in(self, entity, device_id):
+        """The timers a timer list still ran, with the time each ends (None while paused).
+
+        Also for a list Home Assistant has removed: it drops the entity as it stands, so a timer that is active or
+        paused there was neither cancelled nor finished, but lost.
+        """
+        now = self._now()
+        return [(ListTimer(item, device_id, now), item.finishes_at.timestamp() if _status(item) == 'active' else None)
+                for item in entity.timers if _status(item) in ('active', 'paused')]
+
     def _owner(self, timer_id):
         """The timer list holding this timer, or None when it is the manager's."""
         for device_id in self.device_ids:

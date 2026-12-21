@@ -12,6 +12,7 @@ import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.components.homeassistant.exposed_entities import async_should_expose
 from homeassistant.components.intent.const import TIMER_DATA
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import callback, SupportsResponse
 from homeassistant.exceptions import Unauthorized
 from homeassistant.helpers import llm, entity_registry as er, issue_registry as ir
@@ -274,10 +275,14 @@ class Experience:
             if self.timer_journal:self.timer_journal.schedule()
         self.hass.bus.async_fire(EVENT,event)
         if wake:
+            # The view is already stored and sent. A Kiosk that cannot be woken must not turn an action that was
+            # carried out (a timer started, music playing) into a failed one.
             for key in ('kiosk_now_playing','kiosk_screensaver'):
                 eid=p.get(key)
                 if eid and self.hass.states.is_state(eid,'on'):
-                    await self.hass.services.async_call('switch','turn_off',{'entity_id':eid},blocking=True)
+                    try:
+                        await self.hass.services.async_call('switch','turn_off',{'entity_id':eid},blocking=True)
+                    except Exception: _LOGGER.warning('Could not turn off %s to show the dashboard of %s',eid,p['id'],exc_info=True)
             nav=p.get('kiosk_navigation')
             if nav and not self.hass.states.is_state(nav,p['dashboard']):
                 try:
@@ -1091,9 +1096,13 @@ class ExperienceAPI(llm.API):
             except Exception:_LOGGER.exception('Echo Experience could not follow this conversation')
         tools=[]
         for entry in self.hass.config_entries.async_entries('homeguide'):
-            from custom_components.homeguide.api import HomeGuideAPI
-            original=await HomeGuideAPI(self.hass,entry).async_get_api_instance(context)
-            tools.extend(GuideTool(t,self.runtime,p) for t in original.tools)
+            # Its server may be down or still starting. That costs the manuals only, never this Echo's own tools.
+            if getattr(entry,'state',None) is not ConfigEntryState.LOADED:continue
+            try:
+                from custom_components.homeguide.api import HomeGuideAPI
+                original=await HomeGuideAPI(self.hass,entry).async_get_api_instance(context)
+                tools.extend(GuideTool(t,self.runtime,p) for t in original.tools)
+            except Exception:_LOGGER.exception('HomeGuide tools are unavailable for this request')
         if p:
             speakers=', '.join(x['name'] for x in p['speakers'])
             tools.extend([
