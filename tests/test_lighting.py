@@ -256,6 +256,10 @@ class LightingTest(IsolatedAsyncioTestCase):
         self.assertEqual(self.states[mode].state, 'off')
         self.assertEqual(self.states['light.study'].state, 'off')
 
+    def test_pause_after_releasing_an_override(self):
+        rules = ee.lighting_rules({'lighting_overrides': {'hall': {}, 'study': {'settle_seconds': 0}}})
+        self.assertEqual([rules[a]['settle_seconds'] for a in ('hall', 'study')], [0.2, 0])
+
     def test_invalid_config(self):
         for rules in [[], {'study': {'helper': 'switch.study'}}, {'study': {'helper': 'input_select.mode'}},
                       {'study': {'automation': self.automation}},

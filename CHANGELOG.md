@@ -1,5 +1,16 @@
 # Changes
 
+## 0.28.3 - Quicker lights, TV and music answers, and other rooms' lights without the model
+
+- "Turn on the lights" no longer waits a fixed time after clearing a room's off override. The living room waited two seconds, the study and studio 0.8. `settle_seconds` now defaults to 0.2, and the example profile sets the living room to 0. **Change needed:** `lighting_overrides` in `/config/echo_experience.json` keeps its own value, so set the living room's `settle_seconds` from 2 to 0 there.
+- Turning a TV on is answered straight away instead of after its wake-up automation, which can wait up to 30 seconds for the TV. Music the model starts is acknowledged after 150 ms, as saved radio already is. If either then fails, the Echo that asked says so. Nothing is sent twice.
+- Any room can switch another room's lights on or off by name ("Turn off the bedroom lights") without the language model. Levels and rooms without a single known light still go to the model.
+- Also handled without the model: this room's own TV ("Turn off the television"), the Christmas tree lights, and "Skip song" or "Next track" while music plays.
+- "Play music by X" works when the model names the artist but leaves out what to search for; it was refused before. A model that asks to "skip" gets the next track.
+- The administrator's room report gives a fixed reason for a refused music request (`refused`). Arguments a tool does not accept are logged by name, never by value.
+- The Echo Home prompt in `agent.json` now puts the text that differs between rooms last, so the model no longer re-reads almost the whole prompt when the asking room changes. Apply it separately to the conversation agent; it needs no restart and works with earlier versions.
+- Restart Core after installing.
+
 ## 0.28.2 - Timers through a device reload, and faults that no longer spread
 
 - Reloading the ESPHome entry of an Echo's voice device no longer loses its timers. From Home Assistant 2026.12 that reload empties the device's timer list. The timers that were still running or paused are now started again with the time left, usually within a minute, and one that ran out meanwhile is announced on the Echo. Cancelled and finished timers do not return.

@@ -1,4 +1,5 @@
 """Power commands use the spoken name and the registered satellite, never a guessed player."""
+import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -38,6 +39,7 @@ class PowerTest(IsolatedAsyncioTestCase):
             entity.disabled_by = None
         self.call = AsyncMock()
         self.hass = NS(services=NS(async_call=self.call), states=NS(get=self.states.get),
+                       async_create_background_task=lambda work, name: asyncio.ensure_future(work),
                        config_entries=NS(async_entries=lambda _: []))
         self.runtime = ee.Experience(self.hass, ee.room_config(self.cfg, {}))
         self.context = NS(user_id=None)
@@ -105,6 +107,40 @@ class PowerTest(IsolatedAsyncioTestCase):
         await self.ask('Turn on the L G T V', 'studio', LIVING)
         await self.ask('Turn on LG webOS Smart TV', target=LIVING)
         await self.ask('Could you please switch on the Samsung TV?', self.cfg['devices'][0]['device_id'], STUDY)
+
+    async def test_tv_on_answers_before_its_wake_up_automation_ends(self):
+        # 21 December 2026: the LG's wake-up automation held the answer for 4.6 s; it can wait 30 s for the TV.
+        for outcome, spoken in ((None, 0), (TimeoutError, 1)):
+            gate = asyncio.Event()
+
+            async def service(domain, action, data, **kwargs):
+                if action == 'turn_on':
+                    await gate.wait()
+                    if outcome:
+                        raise outcome
+
+            self.call.side_effect = service
+            started = asyncio.get_running_loop().time()
+            await self.ask('Turn on the TV', 'living_room', LIVING)
+            self.assertLess(asyncio.get_running_loop().time() - started, 1)
+            gate.set()
+            for _ in range(5):
+                await asyncio.sleep(0)
+            said = [c.args[2] for c in self.call.await_args_list if c.args[1] == 'announce']
+            self.assertEqual(len(said), spoken)
+            # One attempt only, and the failure is spoken in the room that asked.
+            self.assertEqual([c.args[1] for c in self.call.await_args_list].count('turn_on'), 1)
+        self.assertEqual(said[0]['entity_id'], 'assist_satellite.living_room')
+        self.assertIn("couldn't confirm", said[0]['message'])
+
+    async def test_tv_that_refuses_at_once_is_reported_as_failed(self):
+        self.call.side_effect = ValueError('off the network')
+        ctx = NS(device_id='living_room', context=self.context)
+        with current_chat_log.set(NS(content=[NS(role='user', content='Turn on the TV')])):
+            api = await ee.ExperienceAPI(self.hass, self.runtime).async_get_api_instance(ctx)
+            result, failed = await next(t for t in api.tools if t.name == 'echo_power').run(NS(tool_args={}), ctx)
+        self.assertTrue(failed, result)
+        self.call.assert_awaited_once()
 
     async def test_living_room_transcripts(self):
         await self.ask("I'd like to turn on Christmas lights.", 'living_room', TREE)

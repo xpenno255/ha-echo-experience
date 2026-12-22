@@ -1254,9 +1254,77 @@ class RoomTests(ListBase):
                     self.r.assist_route(self.dots[area], "esp-" + area, phrase)
             self.assertIsNone(await self.say("Are the room lights on?", area))
         # A different word in front of "room" is never taken for this room.
-        for phrase in ("Turn on the bedroom lights", "Turn on the room light switch", "Turn on the spare room lights"):
+        for phrase in ("Turn on the room light switch", "Turn on the spare room lights"):
             self.assertNotEqual(await self.say(phrase, "living_room"), "OK.", phrase)
         self.assertEqual(self.r.assist_power.await_count, 3)
+
+    async def test_any_room_switches_another_rooms_lights(self):
+        for phrase, action, target in (
+            ("Alexa, turn on the bedroom lights.", "on", "bedroom"),
+            ("Turn the living room lights off please", "off", "living_room"),
+            ("Switch off study lights", "off", "study"),
+        ):
+            self.assertEqual(await self.say(phrase, "studio"), "OK.", phrase)
+            route = self.r.assist_power.call_args.kwargs["pilot_route"]
+            self.assertEqual((route.area, route.entity, route.action), (target, "light." + target, action))
+        self.assertEqual(self.r.pilots["studio"].last["intent"], "light.other")
+        done = self.r.assist_power.await_count
+        for phrase in (
+            "Turn on the kitchen lights",  # no such light in this house
+            "Turn on the bedroom lights at seven", "Don't turn off the bedroom lights", "Turn off all the lights",
+            "Turn on the bedroom and study lights", "Set the bedroom lights to 35 percent", "Turn on the garage lights",
+        ):
+            self.assertIsNone(await self.say(phrase, "studio"), phrase)
+        # An exposed lamp somewhere else that is called "study lights" is not the study.
+        self.entries["light.study"].area = "bedroom"
+        self.assertIsNone(await self.say("Turn on the study lights", "studio"))
+        self.assertEqual(self.r.assist_power.await_count, done)
+        # A write that was sent is never handed to the model as well.
+        self.r.assist_power.side_effect = TimeoutError
+        self.assertIn("couldn't confirm", await self.say("Turn on the bedroom lights", "studio"))
+
+    async def test_own_television_and_christmas_tree(self):
+        from custom_components.echo_experience import power
+
+        tv, tree = "media_player.tv", "light.tree"
+        for entity, platform in ((tv, "webostv"), (tree, "govee_light_local")):
+            self.entries[entity] = NS(entity_id=entity, domain=entity.split(".")[0], disabled_by=None,
+                                      area="living_room", device_id=None, platform=platform)
+            self.states[entity] = NS(state="off", attributes=dict(device_class="tv", supported_features=384))
+        self.r.televisions, self.r.christmas_light = {tv: ["LG TV"]}, tree
+        self.enterContext(patch.object(power.er, "async_get", return_value=NS(
+            entities=self.entries, async_get=self.entries.get)))
+        for phrase, room, entity, action, intent in (
+            ("Turn off television.", "living_room", tv, "off", "tv.power"),
+            ("Alexa, switch the TV on", "living_room", tv, "on", "tv.power"),
+            ("Turn on Christmas tree lights", "living_room", tree, "on", "tree.power"),
+            ("Turn the Xmas lights off", "study", tree, "off", "tree.power"),
+        ):
+            self.assertEqual(await self.say(phrase, room), "OK.", phrase)
+            route = self.r.assist_power.call_args.kwargs["pilot_route"]
+            self.assertEqual((route.entity, route.action), (entity, action))
+            self.assertEqual(self.r.pilots[room].last["intent"], intent)
+        done = self.r.assist_power.await_count
+        # A room with no TV never reaches for another room's.
+        self.assertIsNone(await self.say("Turn off the television", "study"))
+        for phrase in ("Turn off the TV in ten minutes", "Turn off the study TV", "Turn the TV down", "Is the TV on?"):
+            self.assertIsNone(await self.say(phrase, "living_room"), phrase)
+        self.assertEqual(self.r.assist_power.await_count, done)
+
+    async def test_skip_song_only_while_music_plays(self):
+        self.radio_setup()
+        for phrase in ("Skip song.", "Alexa, okay, skip song", "Skip this track", "Next song please", "Play the next song"):
+            self.call.reset_mock()
+            self.assertEqual(await self.say(phrase), "OK.", phrase)
+            self.assertEqual([c.args[1] for c in self.call.await_args_list], ["media_next_track"])
+        self.call.reset_mock()
+        for phrase in ("Skip the timer", "Next", "Skip to the weather", "Play the next episode", "What's the next song?"):
+            self.assertIsNone(await self.say(phrase), phrase)
+        for e in (self.player, self.native):
+            self.states[e].state = "idle"
+        self.assertIsNone(await self.say("Skip song"))
+        self.assertEqual(self.room.telemetry.recent(1)[0]["reason"], "not_playing")
+        self.assertFalse([c for c in self.call.await_args_list if c.args[1] != "search"])
 
     async def test_unassigned_stale_and_denied(self):
         for room in ("spare", "unknown"):
@@ -1462,6 +1530,60 @@ class RoomTests(ListBase):
         self.assertNotIn("private", str(data).lower())
         self.assertIn("play_media_ms", "\n".join(report(data)))
         self.assertFalse(self.r.pilot.telemetry.recent(1))
+
+    async def test_models_slow_play_is_answered_early(self):
+        self.radio_setup()
+        self.dots["bedroom"]["relay"] = {}
+        gate, fail = asyncio.Event(), []
+
+        async def service(domain, name, data, **kwargs):
+            if name == "search":
+                return {"artists": [{"name": "Private Band", "uri": "library://artist/7"}]}
+            if name == "play_media":
+                await gate.wait()
+                if fail:
+                    raise TimeoutError
+
+        self.call.side_effect = service
+        self.states[self.player].attributes["media_title"] = "Old Song"
+        p = self.dots["bedroom"]
+        # The model sent the artist and no query; 19 December 2026's refused requests had this shape.
+        args = dict(action="play", media_type="artist", artist="Private Band")
+        for expected in (0, 1):
+            gate.clear()
+            self.call.reset_mock()
+            result = await self.r.execute(p, "music", dict(args), None, "esp-bedroom")
+            self.assertEqual(result["status"], "request_accepted")
+            self.assertNotIn("Old Song", str(result))
+            fail[:] = [1] * expected
+            gate.set()
+            for _ in range(8):
+                await asyncio.sleep(0)
+            services = [c.args[1] for c in self.call.await_args_list]
+            self.assertEqual((services.count("play_media"), services.count("announce")), (1, expected))
+        self.assertEqual(self.r.music_players[p["id"]], self.player)
+        # The card has no voice device to answer, so it still waits for the outcome.
+        gate.set()
+        with self.assertRaises(TimeoutError):
+            await self.r.execute(p, "music", dict(args), None)
+
+    async def test_refused_music_records_a_fixed_reason(self):
+        self.radio_setup()
+        self.dots["bedroom"]["speakers"][0]["name"] = "Private"
+        log = chat_log.ChatLog(hass=self.hass, conversation_id="refused")
+        token = chat_log.current_chat_log.set(log)
+        try:
+            await self.say("play some music")
+            for args, _ in ((dict(action="play", media_type="track"), "no_query"),
+                            (dict(action="play", query="x", speaker="Secret Speaker"), "speaker_name")):
+                with self.assertRaises(ValueError):
+                    await self.r.music(self.dots["bedroom"], args)
+        finally:
+            chat_log.current_chat_log.reset(token)
+            self.room.disable()
+        row = self.room.telemetry.recent(1)[0]
+        self.assertEqual([m["refused"] for m in row["music"]], ["no_query", "speaker_name"])
+        self.assertNotIn("Secret", str(row))
 
     async def test_music_timing_cannot_follow_a_reused_conversation(self):
         from custom_components.echo_experience.kitchen_telemetry import music_timing

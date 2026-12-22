@@ -12,6 +12,13 @@ from custom_components.echo_experience.core import room_config, validate_profile
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def room_text(prompt, end):
+    """The prompt's room setup, then this room's own text, which comes last so that rooms share the rest."""
+    room = prompt.index('{% if here -%}')
+    assert room > prompt.index(end)
+    return prompt[prompt.index('{% set here'):prompt.index(end)] + prompt[room:prompt.index('Timers are not listed')]
+
+
 class RoomTest(IsolatedAsyncioTestCase):
     def setUp(self):
         config = json.loads((ROOT / 'profiles.json').read_text())
@@ -356,7 +363,7 @@ class DiscoveryTest(IsolatedAsyncioTestCase):
         from jinja2 import Environment
         config = json.loads((ROOT / 'profiles.json').read_text())
         prompt = json.loads((ROOT / 'agent.json').read_text())['prompt']
-        template = Environment().from_string(prompt[prompt.index('{% set here'):prompt.index('Answer in everyday English')])
+        template = Environment().from_string(room_text(prompt, 'Answer in everyday English'))
         rooms = {f'dot_{area}': area for area in config['assist_areas']}
         displays = {'show': 'kitchen', 'native': 'kitchen'}
         for origin in [*rooms, *displays, 'spare', None]:
@@ -373,7 +380,7 @@ class DiscoveryTest(IsolatedAsyncioTestCase):
         from jinja2 import Environment
         config = json.loads((ROOT / 'profiles.json').read_text())
         prompt = json.loads((ROOT / 'agent.json').read_text())['prompt']
-        template = Environment().from_string(prompt[prompt.index('{% set here'):prompt.index('Answer questions about')])
+        template = Environment().from_string(room_text(prompt, 'Answer questions about'))
         for area in config['assist_areas']:
             group = 'light.' + area
             delegated = 'automation' in config['lighting_overrides'].get(area, {})

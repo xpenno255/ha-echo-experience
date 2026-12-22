@@ -16,9 +16,9 @@ from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt
 
-from . import arithmetic, core, local_music, power
+from . import arithmetic, assist, core, local_music, power
 from .kitchen_telemetry import KitchenTelemetry, MusicTiming
-from .radio import radio_query, resolve_radio, start_radio
+from .radio import player_ready, radio_query, resolve_radio, start_radio
 
 _LOGGER = logging.getLogger(__name__)
 DOMAIN = "echo_experience"
@@ -52,6 +52,11 @@ WHAT = r"(?:what is|what's|tell me) (?:the )?"
 TIMER = r"(?:the |my )?timer"
 REPEAT_WINDOW = 120
 ROOMS = r"living room|bedroom(?: 2| two)?|study|hall|studio|utility"
+SKIP = re.compile(r"(?:ok(?:ay)?,? )?skip(?: (?:this |the )?(?:song|track))?|(?:play (?:the )?)?next (?:song|track)")
+SWITCH = r"(?:turn|switch|put) (?:(?:on|off) {0}|{0} (?:on|off))"
+OWN_TV = re.compile(SWITCH.format(r"(?:the )?(?:tv|telly|television)"))
+TREE = re.compile(SWITCH.format(r"(?:the )?(?:christmas|xmas)(?: tree)? lights"))
+ROOM_LIGHTS = SWITCH.format(rf"(?:the )?(?:kitchen|{ROOMS}) lights?")
 SPAN = re.compile(r"(\d{1,5}|[a-z]+(?:[ -][a-z]+)?)[ -](hours?|minutes?|seconds?)\b")
 
 
@@ -347,6 +352,15 @@ def recognize(text, room="kitchen", music=False):
         words,
     ):
         return "light.power", power.command(words)[0]
+    if SKIP.fullmatch(words):
+        return "music.next", None
+    if OWN_TV.fullmatch(words):
+        return "tv.power", power.command(words)
+    if TREE.fullmatch(words):
+        return "tree.power", power.command(words)
+    # Another room's lights, by the room's own name. Its on or off only: a level goes to Echo Home.
+    if re.fullmatch(ROOM_LIGHTS, words):
+        return "light.other", power.command(words)
     return timer_request(words)
 
 
@@ -439,6 +453,19 @@ class RoomPilot:
             self.area in self.runtime.assist_areas
             and profile.get("id") != "echo_show_8"
         )
+
+    def named(self, kind, value, route):
+        """The resolved device is the one these words name, and nothing that merely shares its name."""
+        action, target = value
+        if route.action != action:
+            return False
+        if kind == "tv.power":
+            return route.entity.startswith("media_player.") and route.area == self.area
+        if kind == "tree.power":
+            return route.entity == self.runtime.christmas_light
+        room = re.sub(r" lights?$", "", target)
+        areas = {area for area, label in assist.area_names(self.runtime.hass) if label == room}
+        return route.entity.startswith("light.") and areas == {route.area}
 
     def room_light(self, profile):
         rule = self.runtime.lighting_rules.get(self.area, {})
@@ -780,6 +807,37 @@ class RoomPilot:
                         origin,
                         pilot_route=route,
                         utterance=request.text,
+                    )
+                    if result.get("status") != "request_accepted":
+                        raise ValueError
+                    answer = "OK."
+                elif kind in ("tv.power", "tree.power", "light.other"):
+                    route = runtime.assist_route(p, origin, request.text)
+                    if not self.named(kind, value, route):
+                        raise ValueError
+                    dispatch = time.monotonic()
+                    result = await runtime.assist_power(
+                        p,
+                        {},
+                        request.context,
+                        origin,
+                        pilot_route=route,
+                        utterance=request.text,
+                    )
+                    if result.get("status") != "request_accepted":
+                        raise ValueError
+                    answer = "OK."
+                elif kind == "music.next":
+                    player = p.get("music_player") and runtime.speaker(p, {})
+                    if (
+                        not player
+                        or not runtime.music_playing(p)
+                        or not player_ready(self, p, request, user, player)
+                    ):
+                        raise Defer("not_playing")
+                    dispatch = time.monotonic()
+                    result = await runtime.execute(
+                        p, "music", {"action": "next"}, request.context, origin
                     )
                     if result.get("status") != "request_accepted":
                         raise ValueError

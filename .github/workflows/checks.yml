@@ -10,7 +10,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: xpenno255/ha-room-lighting
-          ref: 49e7777ebc03f0652bcec48dac91916e03d02726
+          ref: f40b9021eb2bf0d33fb2e7ad93009f6534a425a2
           path: room_lighting
           persist-credentials: false
       - uses: actions/setup-python@v5

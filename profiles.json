@@ -148,7 +148,7 @@
     "living_room": {
       "light": "light.living_room_lights_all",
       "automation": "automation.living_room_lights_apply_mode",
-      "settle_seconds": 2
+      "settle_seconds": 0
     },
     "studio": {"light": "light.studio_lights", "automation": "automation.auto_lights_studio"},
     "bedroom": {

@@ -81,6 +81,29 @@ async def resolve_playlist(search, query):
     return {'status': 'not_found', 'message': 'No matching playlist was found. Nothing has been queued.'}
 
 
+def artist_args(args):
+    """"Play music by X" can arrive as artist X with no query, or with the word "music" as the query."""
+    artist = (args.get('artist') or '').strip()
+    query = words(args.get('query') or '')
+    kind = args.get('media_type')
+    if not artist or not (kind == 'artist' and query in ('', 'music', 'some music', 'songs', 'some songs')
+                          or not kind and not query and not args.get('album')):
+        return args
+    return {**{k: v for k, v in args.items() if k != 'artist'}, 'media_type': 'artist', 'query': artist}
+
+
+# Why a music request was refused, as a fixed label for the timing report. The messages can hold speaker names.
+REFUSALS = (
+    ('is required', 'no_query'), ('No unambiguous speaker', 'no_speaker'), ('Choose a configured speaker', 'speaker_name'),
+    ('grouped with another room', 'grouped'), ('Room changed', 'room_changed'), ('speaker is unavailable', 'unavailable'),
+    ('not configured', 'not_configured'), ('latest album', 'latest_album'),
+)
+
+
+def refusal(err):
+    return next((label for text, label in REFUSALS if text in str(err)), 'other')
+
+
 def search_name(text, kind):
     text = canonical(text, kind)
     if kind == 'album':

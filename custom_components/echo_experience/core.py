@@ -85,7 +85,7 @@ def lighting_rules(config):
                 raise ValueError('Lighting modes must be distinct')
         if 'light' in rule and not (isinstance(rule['light'], str) and re.fullmatch(r'light\.[a-z0-9_]+', rule['light'])):
             raise ValueError('Invalid override light')
-        delay = rule.get('settle_seconds', 0.8)
+        delay = rule.get('settle_seconds', 0.2)
         if (rule.keys() - allowed or isinstance(delay, bool) or not isinstance(delay, (float, int))
                 or not 0 <= delay <= 10):
             raise ValueError('Invalid lighting override settings')

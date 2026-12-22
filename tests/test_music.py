@@ -2,7 +2,7 @@
 import unittest
 from unittest.mock import AsyncMock
 import test_experience
-from custom_components.echo_experience.music import resolve_music, key, library_station
+from custom_components.echo_experience.music import resolve_music, key, library_station, artist_args
 
 
 def track(uri='library://track/339', artist='Guns N’ Roses', album='Appetite for Destruction', version=''):
@@ -11,6 +11,14 @@ def track(uri='library://track/339', artist='Guns N’ Roses', album='Appetite f
 
 
 class ResolverTest(unittest.IsolatedAsyncioTestCase):
+    def test_artist_without_a_query(self):
+        wanted={'action':'play','media_type':'artist','query':'Private Band'}
+        for args in ({'media_type':'artist'},{'media_type':'artist','query':'Music'},{'query':''},{}):
+            self.assertEqual(artist_args({'action':'play','artist':'Private Band',**args}),wanted,args)
+        for args in ({'media_type':'track','artist':'X'},{'media_type':'track','artist':'X','query':'Music'},{'artist':'X','query':'Music'},
+                     {'artist':'X','album':'Y'},{'media_type':'artist','query':'Y','artist':'X'},{'media_type':'artist'}):
+            self.assertEqual(artist_args(args),args)
+
     async def test_punctuation_case_and_spoken_alias(self):
         for title, artist in [('sweet child o mine','Guns N Roses'),
                               ("Sweet Child O' Mine", "Guns N' Roses"),

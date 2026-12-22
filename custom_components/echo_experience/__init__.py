@@ -19,7 +19,7 @@ from homeassistant.helpers import llm, entity_registry as er, issue_registry as 
 from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.auth.permissions.const import POLICY_READ, POLICY_CONTROL
 from homeassistant.util import dt as dt_util
-from .music import resolve_music, library_station, playlist_args, resolve_playlist
+from .music import resolve_music, library_station, playlist_args, artist_args, resolve_playlist, refusal
 from .music_fallback import resolve_with_fallback
 from .music_backend import MusicBackend
 from .albums import album_args, resolve_latest
@@ -34,7 +34,7 @@ from .relay import WakeCue
 from .handoff import WakeHandoff
 from .areas import AreaRouter
 from .core import room_config, lighting_rules
-from . import assist, lighting, power
+from . import assist, early, lighting, power
 from .light_holds import LightHolds
 from .kitchen_nlu import RoomPilot, setup_rooms
 from .kitchen_telemetry import music_timing
@@ -572,12 +572,15 @@ class Experience:
             if set(attrs.get('group_members') or [])-allowed:
                 raise ValueError('This speaker is grouped with another room')
 
-    async def music(self,p,args,context=None,*,on_write=None,timing=None):
+    async def music(self,p,args,context=None,*,on_write=None,timing=None,origin=None):
         if timing is not None:
             # The room pilot times its own turn; on_write runs before the first service call that changes anything.
             return await self._music(p,args,context,timing,on_write)
         with music_timing(self.pilot_for(p)) as timing:
-            return await self._music(p,args,context,timing,on_write)
+            try:return await self._music(p,args,context,timing,on_write,origin)
+            except ValueError as err:
+                timing.fields['refused']=refusal(err)
+                raise
 
     async def play_media(self,p,data,context,timing):
         """Common dispatch boundary for resolved radio and the conversation tool."""
@@ -592,7 +595,8 @@ class Experience:
             raise
         timing.mark('accepted')
 
-    async def _music(self,p,args,context,timing,on_write=None):
+    async def _music(self,p,args,context,timing,on_write=None,origin=None):
+        """origin is the voice device of a model's tool call: a play that is slow to start is then answered early."""
         self.check_room_speakers(p)
         spoken=user_said() if args.get('action','play') in ('play','search','shuffle') else ''
         args=playlist_args(args,spoken)
@@ -626,6 +630,7 @@ class Experience:
             recent=False
             if p.get('area_id') in self.assist_areas and args.get('media_type')!='playlist':
                 args,recent=album_args(args,spoken)
+            args=artist_args(args)
             query=args.get('query','').strip()
             if not query:raise ValueError('A track, artist, playlist or station is required')
             data={'entity_id':player,'media_id':query,'enqueue':'replace'}
@@ -701,15 +706,26 @@ class Experience:
             domain,data='media_player',{'entity_id':target}
         self.check_room_speakers(p)
         if on_write:on_write(kind if action=='play' else None)
-        if action=='play':
+        async def accepted():
+            self.music_players[p['id']]=player
+            with timing.stage('publish'):
+                await self.publish(p,'music',{'player':player})
+        if action=='play' and origin and not on_write:
+            async def play():
+                await self.play_media(p,data,context,timing)
+                if timing.fields.get('early_ack') and self.profile(p['id'])==p:await accepted()
+            timing.fields['early_ack']=not await early.finish(self,p,origin,play(),limit=25,late="I couldn't confirm that music.",context=context)
+            if timing.fields['early_ack']:
+                # The speaker still reports whatever it played before, so neither its state nor its title is passed on.
+                return {'match':resolution.get('match') if resolution else None,'status':'request_accepted','player':target,
+                    'note':'Keep the acknowledgement to one or two words. The request was accepted and playback is starting.'}
+        elif action=='play':
             await self.play_media(p,data,context,timing)
         else:
             with timing.stage('control'):
                 await self.hass.services.async_call(domain,service,data,blocking=True,context=context)
         if (p.get('screenless') or p.get('area_id')) and self.profile(p['id'])!=p:raise ValueError('Room changed during playback')
-        self.music_players[p['id']]=player
-        with timing.stage('publish'):
-            await self.publish(p,'music',{'player':player})
+        await accepted()
         state=self.hass.states.get(target)
         result={'match':resolution.get('match') if resolution else None,'status':'request_accepted','player':target,'state':state.state,'title':state.attributes.get('media_title'),'note':'The request was accepted; report playback as started only if state is playing.'}
         if action=='play':
@@ -809,6 +825,9 @@ class Experience:
             check_route()
             if self.holds:
                 await self.holds.replace_for_power(route.entity)
+            if route.entity.startswith('media_player.'):
+                service=await self.tv_power(p,origin,route.entity,route.action,context)
+                return {'status':'request_accepted','entity_id':route.entity,'service':service}
             service=await lighting.apply(self.hass,route.area,rule,route.entity,route.action,brightness,context,check_route)
             return {'status':'request_accepted','entity_id':route.entity,'service':service}
 
@@ -825,9 +844,17 @@ class Experience:
         if not async_should_expose(self.hass,'conversation',entity):
             raise ValueError('This device is not exposed to Assist')
         power.check_target(self.hass,entity,action)
-        service='turn_'+action
-        await self.hass.services.async_call(entity.split('.')[0],service,{'entity_id':entity},blocking=True,context=context)
+        service=await self.tv_power(p,origin,entity,action,context)
         return {'status':'request_accepted','entity_id':entity,'service':service}
+
+    async def tv_power(self,p,origin,entity,action,context):
+        """Switch a TV or the tree. Turning a TV on waits for its wake-up automation, which can wait for the TV."""
+        domain,service=entity.split('.')[0],'turn_'+action
+        work=self.hass.services.async_call(domain,service,{'entity_id':entity},blocking=True,context=context)
+        if origin and (domain,action)==('media_player','on'):
+            await early.finish(self,p,origin,work,limit=40,late="I couldn't confirm that the TV turned on.",context=context)
+        else:await work
+        return service
 
     async def room_lights(self,p,args,context,origin):
         text=user_said()
@@ -874,7 +901,7 @@ class Experience:
         if action=='lights':return await self.room_lights(p,args,context,origin)
         if action=='weather':return await self.weather(p,args)
         # Only the room pilot passes pilot_music: its write hook and timing, never a model or card argument.
-        if action=='music':return await self.music(p,args,context,**(pilot_music or {}))
+        if action=='music':return await self.music(p,args,context,**(pilot_music or {'origin':origin}))
         if action=='convert':
             result=convert(args['value'],args['from_unit'],args['to_unit'],said=user_said())
             await self.publish(p,'answer',result)
@@ -1065,7 +1092,11 @@ class ActionTool(llm.Tool):
                 if isinstance(value,str) and re.fullmatch(pattern,value):
                     args[key]=value[1:-1]
         try:args=self.parameters(args)
-        except vol.Invalid as err:return {'error':'Invalid arguments: '+str(err),'retryable':False},True
+        except vol.Invalid as err:
+            # Field names only: the values are the household's words.
+            _LOGGER.warning('%s was called with arguments it does not accept: %s',self.name,
+                ', '.join(sorted({'.'.join(map(str,e.path)) or 'request' for e in getattr(err,'errors',[err])})))
+            return {'error':'Invalid arguments: '+str(err),'retryable':False},True
         try:return await self.runtime.execute(self.profile,self.name.removeprefix('echo_'),args,llm_context.context,origin=getattr(llm_context,'device_id',None)),False
         except (ValueError,KeyError) as err:return {'error':str(err),'retryable':False},True
         except Exception:
@@ -1109,7 +1140,7 @@ class ExperienceAPI(llm.API):
                 ActionTool(self.runtime,p,'echo_timer','Manage native voice timers on THIS Echo only. Start a named timer with a duration in seconds; status lists running timers with remaining seconds plus any ringing (finished) alarms. Pause, resume or cancel a timer using its name (omit only if exactly one exists). add puts more time on a running timer: seconds is the amount to add (60 when the user gives no amount) and name is only for a timer the user named, never the amount; never start a new timer for "add 30 seconds". A finished timer whose alarm is sounding is no longer running: "stop", "stop the timer", "dismiss" or "cancel" while it rings means dismiss. cancel silences a ringing alarm first and otherwise cancels the running timer; dismiss only silences alarms. Never create or guess timer.* entities.',{vol.Required('operation'):vol.In(['start','status','pause','resume','cancel','dismiss','add']),vol.Optional('name'):str,vol.Optional('seconds'):vol.All(vol.Coerce(int),vol.Range(min=1,max=86400))},aliases=TIMER_ARGUMENT_ALIASES,value_aliases={'operation':TIMER_OPERATION_ALIASES}),
                 ActionTool(self.runtime,p,'echo_weather','Get the local forecast and display it on THIS Echo. Use for weather and rain questions. Choose today, tomorrow, next_hours (12 hours), or week.',{vol.Optional('period',default='today'):vol.In(['today','tomorrow','next_hours','week'])}),
                 ActionTool(self.runtime,p,'echo_convert','Calculate a unit conversion exactly and display the result. Arguments: value (the number to convert), from_unit and to_unit. Use for temperatures, weights, volumes and length/distance (millimetres, centimetres, metres, kilometres, inches, feet, yards, miles). Both singular and plural unit names are accepted. Plain cups, pints and fluid ounces are taken as metric cup, UK pint and UK fl oz unless a standard is stated; the note in the result says which, so say it. Never assume ingredient density.',{vol.Required('value'):vol.Coerce(float),vol.Required('from_unit'):str,vol.Required('to_unit'):str},aliases={'amount':'value'}),
-                ActionTool(self.runtime,p,'echo_music','Play music/radio or control playback on this Echo. Default is its selected music speaker. Optional speaker must be one of: '+speakers+'. Always set media_type for play/search: track for a song, album for an album, artist only when query is the band/artist name. The artist field is a separate filter; naming a performer does not make a song an artist request. Put only the title in query and the performer in artist. For album requests use query for the album title and omit the album field; album is only a filter for a track. Only set version if the user explicitly requests one. Standard studio releases are preferred automatically; do not ask about remasters or editions before calling this tool. Search resolves a title without playing. Play resolves tracks/artists/albums/playlists before queuing. For "shuffle my X playlist" use action play, media_type playlist, query X, shuffle true. "Play songs by X", "play some X", "play music by X" and "shuffle songs by X" are artist requests: media_type artist, query X. Every play sets shuffle: artists shuffle by default, songs/albums/playlists play in order; pass shuffle true or false only when the user says so (e.g. "shuffle the album Y" is play, album, shuffle true). For "shuffle this", "shuffle on" or "stop shuffling" use action shuffle with shuffle true/false and no query. This controls the current queue. Report shuffle only from the returned shuffle field. Pause/resume/next/previous/stop/shuffle act on whatever is currently playing on this Echo speaker, including music started from the Sonos app. If status is needs_clarification or not_found, ask a short question using the result; nothing has played. Never guess a URI. For louder or quieter with no number said ("turn it up", "turn the music down", "louder", "a bit quieter") use action volume_up or volume_down with no volume: each call moves one step; for "a lot louder" or "much quieter" pass steps 3. Use action volume, 0–100, only when the user says a number; the number is a percentage as said ("volume 5" is 5). "Full volume" or "max" is volume 100 and "right down" is volume 0; the integration limits the level and the result says what was set. "Mute" means pause and "unmute" means resume.',{vol.Required('action'):vol.In(['play','search','pause','resume','next','previous','stop','volume','volume_up','volume_down','shuffle']),vol.Optional('shuffle'):bool,vol.Optional('query'):str,vol.Optional('media_type'):vol.In(['track','artist','album','playlist','radio','podcast']),vol.Optional('artist'):str,vol.Optional('album'):str,vol.Optional('version'):str,vol.Optional('speaker'):str,vol.Optional('volume'):vol.All(vol.Coerce(float),vol.Range(min=0,max=100)),vol.Optional('steps'):vol.All(vol.Coerce(int),vol.Range(min=1,max=3))}),
+                ActionTool(self.runtime,p,'echo_music','Play music/radio or control playback on this Echo. Default is its selected music speaker. Optional speaker must be one of: '+speakers+'. Always set media_type for play/search: track for a song, album for an album, artist only when query is the band/artist name. The artist field is a separate filter; naming a performer does not make a song an artist request. Put only the title in query and the performer in artist. For album requests use query for the album title and omit the album field; album is only a filter for a track. Only set version if the user explicitly requests one. Standard studio releases are preferred automatically; do not ask about remasters or editions before calling this tool. Search resolves a title without playing. Play resolves tracks/artists/albums/playlists before queuing. For "shuffle my X playlist" use action play, media_type playlist, query X, shuffle true. "Play songs by X", "play some X", "play music by X" and "shuffle songs by X" are artist requests: media_type artist, query X. Every play sets shuffle: artists shuffle by default, songs/albums/playlists play in order; pass shuffle true or false only when the user says so (e.g. "shuffle the album Y" is play, album, shuffle true). For "shuffle this", "shuffle on" or "stop shuffling" use action shuffle with shuffle true/false and no query. This controls the current queue. Report shuffle only from the returned shuffle field. Pause/resume/next/previous/stop/shuffle act on whatever is currently playing on this Echo speaker, including music started from the Sonos app. If status is needs_clarification or not_found, ask a short question using the result; nothing has played. Never guess a URI. For louder or quieter with no number said ("turn it up", "turn the music down", "louder", "a bit quieter") use action volume_up or volume_down with no volume: each call moves one step; for "a lot louder" or "much quieter" pass steps 3. Use action volume, 0–100, only when the user says a number; the number is a percentage as said ("volume 5" is 5). "Full volume" or "max" is volume 100 and "right down" is volume 0; the integration limits the level and the result says what was set. "Mute" means pause and "unmute" means resume.',{vol.Required('action'):vol.In(['play','search','pause','resume','next','previous','stop','volume','volume_up','volume_down','shuffle']),vol.Optional('shuffle'):bool,vol.Optional('query'):str,vol.Optional('media_type'):vol.In(['track','artist','album','playlist','radio','podcast']),vol.Optional('artist'):str,vol.Optional('album'):str,vol.Optional('version'):str,vol.Optional('speaker'):str,vol.Optional('volume'):vol.All(vol.Coerce(float),vol.Range(min=0,max=100)),vol.Optional('steps'):vol.All(vol.Coerce(int),vol.Range(min=1,max=3))},value_aliases={'action':{'skip':'next'}}),
             ])
             if not p['music_player']:
                 tools=[t for t in tools if t.name!='echo_music']

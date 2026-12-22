@@ -1,6 +1,6 @@
 # Echo Home local voice handling
 
-Echo Home checks for local answers before preparing the language model. Stop and lighting hold handlers keep priority. A registered Echo needs a matching effective area. The kitchen uses its Show profile (`echo_show_8`), including relay handoffs. Other rooms use the configured `assist_areas`. Unassigned devices skip local NLU. A spoken room name cannot change the requesting device's permissions.
+Echo Home checks for local answers before preparing the language model. Stop and lighting hold handlers keep priority. A registered Echo needs a matching effective area. The kitchen uses its Show profile (`echo_show_8`), including relay handoffs. Other rooms use the configured `assist_areas`. Unassigned devices skip local NLU. A spoken room name can choose which room's lights to switch, but it never changes the requesting device's permissions.
 
 ## Enable or stop local handling
 
@@ -43,7 +43,11 @@ All options default to off on first installation and persist across restarts. Se
 | "Are we importing or exporting?" | Reports grid direction and watts. |
 | "How full is the home battery?" or "Is the battery charging?" | Reports percentage or power flow. The pilot describes up to 100 W in either direction as idle. |
 | "What time is it?", "What is five miles in kilometres?" or "Are the kitchen lights on?" | Uses the existing local answers. |
-| "Turn on the lights" or name the current room | Uses the local room controller and permission checks. Cross-room commands continue to Echo Home. In a room whose name ends in "room", "the room lights" means that room too. |
+| "Turn on the lights" or name the current room | Uses the local room controller and permission checks. In a room whose name ends in "room", "the room lights" means that room too. |
+| "Turn off the bedroom lights" from any room | Switches the named room's lights through that room's controller, with the same permission checks. A level, several rooms or a room without a single known light continue to Echo Home. |
+| "Turn off the television" | Switches the one TV in the requesting room. A room without a TV continues to Echo Home. |
+| "Turn on the Christmas tree lights" | Switches the configured tree from any room. |
+| "Skip song", "Skip this track" or "Next song" | Moves to the next track while music plays in the requesting room. |
 | "Why is the sky blue?" | Continues to the usual language model. |
 
 Local arithmetic accepts a single operation on unitless numbers. Use figures with up to 12 integer digits or English number words through 999, with up to six decimal places. Rounded results start with "About". Multi-step expressions, division by zero and values outside the supported range continue to Echo Home.
