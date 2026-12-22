@@ -1,5 +1,11 @@
 # Changes
 
+## 0.28.4 - A misheard "Alexa, stop" silences a ringing timer
+
+- While a timer alarm sounds, any short phrase with "stop" in it silences it. "Alexa, stop." was once heard as "The next stop.", which went to the language model as a question while the alarm rang on. Phrases that are plainly something else still go on as before: "Don't stop", "Play Don't Stop", questions, and stopping the music or a named device. Nothing changes when no alarm is sounding.
+- This applies to requests relayed to an Echo with a screen, such as the kitchen Dots to the Show.
+- Restart Core after installing.
+
 ## 0.28.3 - Quicker lights, TV and music answers, and other rooms' lights without the model
 
 - "Turn on the lights" no longer waits a fixed time after clearing a room's off override. The living room waited two seconds, the study and studio 0.8. `settle_seconds` now defaults to 0.2, and the example profile sets the living room to 0. **Change needed:** `lighting_overrides` in `/config/echo_experience.json` keeps its own value, so set the living room's `settle_seconds` from 2 to 0 there.

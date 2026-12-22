@@ -103,6 +103,37 @@ class RelayTest(unittest.IsolatedAsyncioTestCase):
                 self.runtime.stop_route.handle.assert_awaited_once()
                 self.assertEqual(result.response.speech['plain']['speech'],'Stopped.')
         self.hass.services.async_call.assert_not_awaited()
+    async def test_stop_anywhere_in_a_short_phrase_silences_a_sounding_alarm(self):
+        # "The next stop." was "Alexa, stop." on 2026-12-22: it went to the model and the alarm rang on.
+        self.with_timer(running=False,ringing=True)
+        for heard in ('The next stop.','And next, stop.','Can you stop?','Will you stop that?','Do stop.',"I'd like to stop the alarm.",'Alex, stop.','The next stop timer.'):
+            with self.subTest(heard=heard):
+                self.runtime.stop_route.handle.reset_mock()
+                result=await self.relay.process(self.turn(heard))
+                self.runtime.stop_route.handle.assert_awaited_once()
+                self.assertEqual(result.response.speech['plain']['speech'],'Stopped.')
+        self.assertEqual(self.runtime.stop_route.handle.await_args.kwargs['text'],'Stop the alarm.')
+        self.hass.services.async_call.assert_not_awaited()
+    async def test_other_requests_with_stop_in_them_go_on_while_an_alarm_sounds(self):
+        self.with_timer(running=False,ringing=True)
+        for heard in ("Don't stop.","Please don\u2019t stop.",'Do not stop.',"Play Don't Stop Believin'.",'Set a timer for the bus stop.','Will the rain stop?',
+                      'When does the rain stop?',"What's the next stop?",'And now stop the kitchen lights.','And next stop the music.',
+                      'I was telling them we would have to stop at the shop.','What a lovely day.'):
+            with self.subTest(heard=heard):
+                self.hass.services.async_call.reset_mock()
+                await self.relay.process(self.turn(heard))
+                self.assertEqual(self.hass.services.async_call.await_args.args[2]['prompt'],heard)
+        self.runtime.stop_route.handle.assert_not_awaited()
+    async def test_the_next_stop_is_an_ordinary_request_without_an_alarm(self):
+        self.with_timer(running=True,ringing=False)
+        await self.relay.process(self.turn('The next stop.'))
+        self.runtime.stop_route.handle.assert_not_awaited()
+        self.assertEqual(self.hass.services.async_call.await_args.args[2]['prompt'],'The next stop.')
+    async def test_misheard_stop_goes_on_unchanged_when_the_alarm_has_just_ended(self):
+        self.with_timer(running=False,ringing=True)
+        self.runtime.stop_route.handle=AsyncMock(return_value=None)
+        await self.relay.process(self.turn('The next stop.'))
+        self.assertEqual(self.hass.services.async_call.await_args.args[2]['prompt'],'The next stop.')
     async def test_misheard_timer_stop_is_sent_plainly_when_the_route_finds_nothing_sounding(self):
         self.with_timer(running=False,ringing=True)
         self.runtime.stop_route.handle=AsyncMock(return_value=None)

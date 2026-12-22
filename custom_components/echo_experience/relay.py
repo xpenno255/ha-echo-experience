@@ -17,7 +17,7 @@ from homeassistant.helpers.event import async_track_state_change_event
 
 from . import native
 from .core import identity, input_satellites, match_identity, route_profile
-from .stop_route import COMMANDS, STOP_LEAD, normalise, stop_kind
+from .stop_route import COMMANDS, MAX_STOP_WORDS, STOP_LEAD, normalise, stop_kind
 from .core import NUMBER_ONES, NUMBER_TENS, TIMER_UNITS
 
 _LOGGER = logging.getLogger(__name__)
@@ -28,6 +28,13 @@ CUE_DURATION = 4
 TIMER_STOP = 'Stop the timer.'
 TIMER_STOP_FORMS = ('stop timer', 'stop the timer')
 TIMER_STOP_SIMILARITY = 0.75
+# While an alarm sounds, a short phrase with "stop" anywhere in it is for the alarm: speech-to-text can turn the wake
+# word into ordinary words ("The next stop." for "Alexa, stop." on 2026-12-22, and the alarm rang on). The stop route
+# gets this phrase instead, which only ever silences an alarm: with none sounding after all, the words go on unchanged.
+ALARM_STOP = 'Stop the alarm.'
+# ... unless it says not to stop, or is plainly another request ("Play Don't Stop", "Set a timer for the bus stop").
+NOT_ALARM_STOP = re.compile(r"\b(?:don'?t|do not|not|never|non|can'?t|won'?t)\b|"
+                            r"^(?:(?:play|put|set|add|start|remind)\b|(?:does|do|will|can|could)\b(?! (?:you|stop)\b))", re.I)
 MUSIC_WORDS = re.compile(r'\b(music|sonos|song|radio|playing)\b')
 # "Stop the downstairs lights" starts like a misheard timer too; a phrase naming one of these is left to the model.
 DEVICE_WORDS = re.compile(r'\b(lights?|lamps?|heating|fan|tv|telly|television|dryer|washer|dishwasher|machine|doors?|blinds?|radiators?|oven|hob|kettle|plug|switch|alarm)\b')
@@ -269,6 +276,19 @@ def sounds_like_timer_stop(text):
     return max(difflib.SequenceMatcher(None, phrase, form).ratio() for form in TIMER_STOP_FORMS) >= TIMER_STOP_SIMILARITY
 
 
+def alarm_stop(text):
+    """A short phrase with "stop" in it that is not a clear request for something else. Only means the alarm while
+    one is sounding; see ALARM_STOP."""
+    words = normalise(text).split()
+    while len(words) > 1 and words[0] in STOP_LEAD:
+        words = words[1:]
+    said = ' '.join((text or '').replace('\u2019', "'").split())
+    phrase = ' '.join(words)
+    return 'stop' in words and len(words) <= MAX_STOP_WORDS and not (
+        NOT_ALARM_STOP.search(said) or NOT_ALARM_STOP.search(phrase) or QUESTION.match(said) or QUESTION.match(phrase)
+        or MUSIC_WORDS.search(phrase) or DEVICE_WORDS.search(phrase.replace('alarm', '')))
+
+
 def vs_service(hass, p, suffix):
     """esphome service name for the profile's native Echo when it is up, else None."""
     ident = identity(p, 'native')
@@ -338,6 +358,11 @@ class Relay:
             speech = await self.runtime.stop_route.handle(user_input, None, text=text, hushed=hushed)
             if speech is not None:
                 # The stop route has already given the outcome to the Echo when it is up (speech is then empty).
+                return self.reply(user_input, speech)
+        elif self.runtime.stop_route and alarm_stop(text) and self.runtime.ringing_timers(p):
+            speech = await self.runtime.stop_route.handle(user_input, None, text=ALARM_STOP, hushed=hushed)
+            if speech is not None:
+                _LOGGER.info('Echo Experience relay: %r taken as a stop for the alarm sounding on %s', text, p['id'])
                 return self.reply(user_input, speech)
         if sounds_like_timer_stop(text) and (self.runtime.timers(p) or self.runtime.ringing_timers(p)):
             # Speech-to-text mangles "stop timer" into names and words the model then chases. With a timer on
