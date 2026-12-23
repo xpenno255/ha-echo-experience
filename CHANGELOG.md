@@ -1,5 +1,12 @@
 # Changes
 
+## 0.28.6 - The action sound is back, and a clearer reply when unsure
+
+- Lights, TVs, the Christmas tree, saved radio, music and "skip song" are confirmed with the short Brief Mode sound again instead of "OK.". The sound had only covered actions carried out by the language model, so it stopped as these moved to local handling. It needs the conversation fork 3.0.0 or later with `extended_openai_conversation.set_brief_mode` enabled; otherwise "OK." is spoken as before. Answers that say something, such as "The bedroom lights are already on.", are always spoken.
+- A lights or TV request whose wake word was heard as "Alex" and could not be confirmed is answered with "Sorry, I didn't catch that." instead of "The action failed.". Nothing is switched, as before.
+- Rooms that answer for themselves now also take a misheard wake word off a question ("Alex, what's the weather?"), as relayed rooms already did, so it no longer needs the language model.
+- Restart Core after installing.
+
 ## 0.28.5 - "The bedroom lights are already on"
 
 - Asking for a room's lights on when every lamp is already on, or off when all are off, is answered with "The bedroom lights are already on." instead of "OK.". On 22 December "turn off" was heard as "turn on" and nothing visible happened; now the answer says what was heard. The request is still sent, so scenes and overrides behave as before.

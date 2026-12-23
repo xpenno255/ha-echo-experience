@@ -345,6 +345,14 @@ class RelayTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(conv.await_args.args[1],'Stop the timer.')
 
     # ---- the wake word sent with the request
+    def test_unsure_power(self):
+        from custom_components.echo_experience.relay import unsure_power
+        for heard in ('Alex, turn on bedroom lights.','Lexa. Den lights off','Alex turn the TV off','Alex, will you turn off the lights?','Alex, set the lights to 35 percent','alex, TV on please'):
+            self.assertTrue(unsure_power(heard),heard)
+        for heard in ('Alexa, turn on bedroom lights.','Turn on the lights','Kalexa, turn on the lights','Alex, are the lights on?','Alex, play the radio','Alex, play Lights On by X','Alex, set a timer for the lights',
+                      'Alex, stop.','Alex, Alexa, lights on','Alec, lights on','Alex','',None,'Alexander turn on the lights','Alex, turn on the fan'):
+            self.assertFalse(unsure_power(heard),heard)
+
     async def test_wake_word_in_front_is_taken_off_before_the_echo_gets_the_request(self):
         for heard,sent in (('Alexa, set a 2 minute timer.','Set a 2 minute timer.'),(' Alexa set a 2 minute timer','Set a 2 minute timer'),('ALEXA! What is the weather?','What is the weather?'),
                            ('Alexa. Alexa, play the radio','Play the radio'),('Alexa, Alexa. Alexa set a timer','Set a timer'),('Is Alexa listening?','Is Alexa listening?'),('Kalexa, what is the weather?','What is the weather?'),('Alexia. Lights on','Lights on'),('Kalexa, Alexa, lights on','Lights on'),('Alex is here','Alex is here'),('Flexible working','Flexible working'),('Alexander the Great','Alexander the Great'),("Let's set a timer","Let's set a timer"),

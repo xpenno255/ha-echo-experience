@@ -1335,6 +1335,37 @@ class RoomTests(ListBase):
         self.r.assist_power.side_effect = TimeoutError
         self.assertIn("couldn't confirm", await self.say(on))
 
+    async def test_only_a_bare_ok_becomes_the_brief_mode_sound(self):
+        class Acknowledgement(str):
+            pass
+
+        fork = {"custom_components.extended_openai_conversation.brief": NS(Acknowledgement=Acknowledgement)}
+        with patch.dict("sys.modules", fork):
+            answer = await self.say("Alexa, turn on bedroom lights.")
+            self.assertEqual((answer, type(answer)), ("OK.", Acknowledgement))
+            self.assertIs(type(await self.say("Turn off the bedroom lights", "study")), str)  # "... already off."
+            self.assertIs(type(await self.say("Which room am I in?")), str)
+            self.assertIsNone(await self.say("Why is the sky blue?"))
+            self.r.assist_power.side_effect = TimeoutError
+            self.assertIs(type(await self.say("Turn on the lights")), str)
+            self.r.assist_power.side_effect = None
+        # No fork, or one from before Brief Mode: spoken as before.
+        for other in ({}, {next(iter(fork)): NS()}):
+            with patch.dict("sys.modules", other):
+                self.assertIs(type(await self.say("Turn on the lights")), str)
+
+    async def test_misheard_wake_word_in_a_room_that_answers_for_itself(self):
+        # 23 December 2026: "Alex, turn on bedroom lights." ended in "The action failed."
+        for phrase in ("Alex, turn on bedroom lights.", "Alex. Lights off", "Lexa, turn off the TV"):
+            self.assertEqual(await self.say(phrase), "Sorry, I didn't catch that.", phrase)
+        self.r.assist_power.assert_not_awaited()
+        self.assertIn("bedroom", await self.say("Alex, which room am I in?"))
+        self.assertIn("off", await self.say("Alex, are the lights on?"))
+        self.assertEqual(await self.say("Kalexa, turn on the lights"), "OK.")
+        # Anything else goes on to the model with the words as they were heard.
+        self.assertIsNone(await self.say("Alex, tell the hoover to start"))
+        self.assertIsNone(await self.hook.voice(NS(text="Alex, lights on", device_id=None, context=NS(user_id=None))))
+
     async def test_own_television_and_christmas_tree(self):
         from custom_components.echo_experience import power
 

@@ -93,6 +93,27 @@ def strip_wake_word(text, words):
     return text if rest == text else rest[:1].upper() + rest[1:]
 
 
+# What the lights and TV tools act on, said as a request to switch or set them.
+POWER_REQUEST = re.compile(
+    r"(?:(?:can|could|will|would) you )?(?:please )?(?:"
+    r"(?:turn|switch|power|put|set|dim|brighten)\b(?!.*\b(?:timer|alarm|reminder)s?\b).*\b(?:lights?|tv|telly|television)\b"
+    r"|(?:\w+ ){0,4}(?:lights?|tv|telly|television) (?:on|off)(?: please)?$)")
+
+
+def unsure_power(text):
+    """True for a lights or TV request still led by a wake word one letter short ("Alex, turn on bedroom lights").
+
+    The speech service listens again to these and mends the wake word when every other word is heard the same. One
+    that still arrives like this was heard two ways, or could not be checked, so its room or its "on" may be wrong
+    (2026-12-19) and it is better asked for again.
+    """
+    first = re.match(r'^\W*(\w+)\W*', text or '')
+    if not first or strip_wake_word(text, ['alexa']) != text:
+        return False
+    near = difflib.SequenceMatcher(None, first.group(1).casefold(), 'alexa').ratio()
+    return near >= WAKE_WORD_NEAR and first.group(1).casefold() != 'alexa' and bool(POWER_REQUEST.match(normalise(text[first.end():])))
+
+
 # "Add 30 seconds on the timer" comes back from speech-to-text as "At 30 seconds on the timer." (2026-11-29), which
 # the model took for a new 30 second timer. A first word that is "add" misheard, then an amount of time and nothing
 # else but which timer, is sent on as "Add ..." while this Echo has a timer running.

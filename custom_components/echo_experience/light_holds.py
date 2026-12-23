@@ -1,6 +1,7 @@
 """Room lighting holds. Persist deadlines separately from vacancy and voice timers."""
 
 import asyncio
+import copy
 from datetime import datetime, timedelta
 import logging
 import math
@@ -13,9 +14,12 @@ from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt
 
+from . import brief
 from .core import spoken_seconds, timer_words
+from .relay import REPLY_NOT_HEARD, strip_wake_word, unsure_power
 
 _LOGGER = logging.getLogger(__name__)
+WAKE_WORDS = ('alexa',)
 ALIASES = {
     "kitchen diner": "kitchen",
     "dining room": "kitchen",
@@ -458,8 +462,16 @@ class LightHolds:
                 pilot = self.runtime.pilot_for(profile)
             except Exception:
                 return None
+            if profile and unsure_power(user_input.text):
+                # The model's tools refuse these words; it could only say "The action failed."
+                return REPLY_NOT_HEARD
             if pilot and pilot.enabled:
-                return await pilot.respond(user_input)
+                # A room that answers for itself has had no relay to take a misheard wake word off a question.
+                text = strip_wake_word(user_input.text, WAKE_WORDS)
+                if text != user_input.text:
+                    user_input = copy.copy(user_input)
+                    user_input.text = text
+                return brief.reply(await pilot.respond(user_input))
         return answer
 
     async def _hold_voice(self, user_input):
