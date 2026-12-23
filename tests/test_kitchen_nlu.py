@@ -1212,8 +1212,11 @@ class RoomTests(ListBase):
                 await self.say("What's the temperature?", area), f"The {room} is 18 degrees Celsius."
             )
             self.assertIn(room, await self.say("Are the lights on?", area))
-            for phrase in ("Turn on the lights", f"Turn off the {room} lights"):
-                self.assertEqual(await self.say(phrase, area), "OK.")
+            for phrase, answer in (
+                ("Turn on the lights", "OK."),
+                (f"Turn off the {room} lights", f"The {room} lights are already off."),
+            ):
+                self.assertEqual(await self.say(phrase, area), answer)
                 route = self.r.assist_power.call_args.kwargs["pilot_route"]
                 self.assertEqual(
                     (route.area, route.entity, route.override),
@@ -1236,7 +1239,8 @@ class RoomTests(ListBase):
         )
         living = self.dots["living_room"]
         for phrase, action in said:
-            self.assertEqual(await self.say(phrase, "living_room"), "OK.", phrase)
+            answer = "OK." if action == "on" else "The living room lights are already off."
+            self.assertEqual(await self.say(phrase, "living_room"), answer, phrase)
             route = self.r.assist_power.call_args.kwargs["pilot_route"]
             self.assertEqual(
                 (route.area, route.entity, route.action, route.override),
@@ -1264,7 +1268,8 @@ class RoomTests(ListBase):
             ("Turn the living room lights off please", "off", "living_room"),
             ("Switch off study lights", "off", "study"),
         ):
-            self.assertEqual(await self.say(phrase, "studio"), "OK.", phrase)
+            answer = "OK." if action == "on" else f"The {target.replace('_', ' ')} lights are already off."
+            self.assertEqual(await self.say(phrase, "studio"), answer, phrase)
             route = self.r.assist_power.call_args.kwargs["pilot_route"]
             self.assertEqual((route.area, route.entity, route.action), (target, "light." + target, action))
         self.assertEqual(self.r.pilots["studio"].last["intent"], "light.other")
@@ -1282,6 +1287,53 @@ class RoomTests(ListBase):
         # A write that was sent is never handed to the model as well.
         self.r.assist_power.side_effect = TimeoutError
         self.assertIn("couldn't confirm", await self.say("Turn on the bedroom lights", "studio"))
+
+    async def test_lights_already_so_are_named_in_the_answer(self):
+        # 22 December 2026: "turn off bedroom lights" was heard as "turn on" with the lights on; "OK." hid it.
+        def room(area, *lamps):
+            """The live layout: a group around a Zigbee group, which lists its lamps as group_entities."""
+            names = [f"light.{area}_lamp_{i}" for i in range(len(lamps))]
+            lit = "on" if "on" in lamps else "off"
+            self.states["light." + area] = NS(state=lit, attributes={"entity_id": ["light.zha_" + area]})
+            self.states["light.zha_" + area] = NS(state=lit, attributes={"group_entities": names})
+            self.states.update({n: NS(state=s, attributes={}) for n, s in zip(names, lamps)})
+
+        on, off = "Alexa, turn on bedroom lights.", "Alexa, turn off bedroom lights."
+        for lamps, phrase, answer in (
+            (("on", "on"), on, "The bedroom lights are already on."),
+            (("off", "off"), off, "The bedroom lights are already off."),
+            (("on", "on"), off, "OK."),
+            (("off", "off"), on, "OK."),
+            (("on", "off"), on, "OK."),  # The group says "on" with one lamp lit.
+            (("on", "off"), off, "OK."),
+            (("on", "unavailable"), on, "The bedroom lights are already on."),
+            (("unavailable", "unavailable"), on, "OK."),
+            (("on", "unknown"), on, "OK."),
+        ):
+            room("bedroom", *lamps)
+            for asked_in in ("bedroom", "study"):
+                sent = self.r.assist_power.await_count
+                self.assertEqual(await self.say(phrase, asked_in), answer, (lamps, phrase, asked_in))
+                self.assertEqual(self.r.assist_power.await_count, sent + 1)  # Sent either way.
+        room("bedroom", "on")
+        self.assertEqual(await self.say("Turn on the lights"), "The bedroom lights are already on.")
+        room("living_room", "off")
+        self.assertEqual(
+            await self.say("Turn the living room lights off please"), "The living room lights are already off."
+        )
+        del self.states["light.bedroom_lamp_0"]
+        self.assertEqual(await self.say(on), "OK.")
+        # The state is read before the request goes out, not after it took effect.
+        room("bedroom", "off")
+
+        async def switch(*args, **kwargs):
+            room("bedroom", "on")
+            return {"status": "request_accepted"}
+
+        self.r.assist_power.side_effect = switch
+        self.assertEqual(await self.say(on), "OK.")
+        self.r.assist_power.side_effect = TimeoutError
+        self.assertIn("couldn't confirm", await self.say(on))
 
     async def test_own_television_and_christmas_tree(self):
         from custom_components.echo_experience import power

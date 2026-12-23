@@ -1,5 +1,12 @@
 # Changes
 
+## 0.28.5 - "The bedroom lights are already on"
+
+- Asking for a room's lights on when every lamp is already on, or off when all are off, is answered with "The bedroom lights are already on." instead of "OK.". On 22 December "turn off" was heard as "turn on" and nothing visible happened; now the answer says what was heard. The request is still sent, so scenes and overrides behave as before.
+- A group counts as on only when each of its lamps is, including Zigbee groups. Lamps that cannot be reached are left out. If it is not certain, the answer stays "OK.".
+- This covers this room's and another room's lights by name, handled without the language model. TVs, brightness levels and requests that go to the model are unchanged.
+- Restart Core after installing.
+
 ## 0.28.4 - A misheard "Alexa, stop" silences a ringing timer
 
 - While a timer alarm sounds, any short phrase with "stop" in it silences it. "Alexa, stop." was once heard as "The next stop.", which went to the language model as a question while the alarm rang on. Phrases that are plainly something else still go on as before: "Don't stop", "Play Don't Stop", questions, and stopping the music or a named device. Nothing changes when no alarm is sounding.

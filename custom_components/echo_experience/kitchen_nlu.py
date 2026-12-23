@@ -16,7 +16,7 @@ from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt
 
-from . import arithmetic, assist, core, local_music, power
+from . import arithmetic, assist, core, lighting, local_music, power
 from .kitchen_telemetry import KitchenTelemetry, MusicTiming
 from .radio import player_ready, radio_query, resolve_radio, start_radio
 
@@ -467,6 +467,15 @@ class RoomPilot:
         areas = {area for area, label in assist.area_names(self.runtime.hass) if label == room}
         return route.entity.startswith("light.") and areas == {route.area}
 
+    @staticmethod
+    def switched(room, action, already):
+        """What to say once lights were sent on or off. The request is sent either way.
+
+        "Off" was heard as "on" on 22 December 2026 with the lights on: "OK." and nothing to see. Saying what was
+        heard shows the mistake at once.
+        """
+        return f"The {room} lights are already {action}." if already else "OK."
+
     def room_light(self, profile):
         rule = self.runtime.lighting_rules.get(self.area, {})
         pinned = profile.get("room_light")
@@ -799,6 +808,7 @@ class RoomPilot:
                         or route.entity != self.room_light(p)
                     ):
                         raise ValueError
+                    already = lighting.already(runtime.hass, route.entity, value)
                     dispatch = time.monotonic()
                     result = await runtime.assist_power(
                         p,
@@ -810,11 +820,14 @@ class RoomPilot:
                     )
                     if result.get("status") != "request_accepted":
                         raise ValueError
-                    answer = "OK."
+                    answer = self.switched(self.room, value, already)
                 elif kind in ("tv.power", "tree.power", "light.other"):
                     route = runtime.assist_route(p, origin, request.text)
                     if not self.named(kind, value, route):
                         raise ValueError
+                    already = kind == "light.other" and lighting.already(
+                        runtime.hass, route.entity, value[0]
+                    )
                     dispatch = time.monotonic()
                     result = await runtime.assist_power(
                         p,
@@ -826,7 +839,7 @@ class RoomPilot:
                     )
                     if result.get("status") != "request_accepted":
                         raise ValueError
-                    answer = "OK."
+                    answer = self.switched(re.sub(r" lights?$", "", value[1]), value[0], already)
                 elif kind == "music.next":
                     player = p.get("music_player") and runtime.speaker(p, {})
                     if (

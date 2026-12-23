@@ -60,6 +60,34 @@ def check_automation(hass, area, rule, light):
         raise ValueError('Check the room lighting automation and its area')
 
 
+def already(hass, entity, action):
+    """True when every lamp behind this light is known to be on (or off) before anything is sent.
+
+    A group reads "on" with one lamp lit, so its members decide, down to the lamps. Zigbee groups list theirs as
+    group_entities. A lamp that cannot be reached cannot be switched either and is left out; any other doubt is no.
+    """
+    todo, seen, lamps = [entity], set(), 0
+    while todo:
+        light = todo.pop()
+        if light in seen:
+            continue
+        seen.add(light)
+        state = hass.states.get(light)
+        if not state:
+            return False
+        if state.state == 'unavailable':
+            continue
+        attributes = getattr(state, 'attributes', None) or {}
+        members = attributes.get('entity_id') or attributes.get('group_entities')
+        if members:
+            todo.extend(members)
+        elif state.state != action:
+            return False
+        else:
+            lamps += 1
+    return bool(lamps)
+
+
 async def apply(hass, area, rule, entity, action, brightness, context, check_route):
     """Give one controller ownership of the room scene and vacancy delay."""
     if rule:
