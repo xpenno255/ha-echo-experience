@@ -54,6 +54,7 @@ Only the background changes. Every style keeps the same foreground: cover on the
 ## Everyday use
 
 - “Set a pasta timer for twelve minutes.” / “How long is left?” / “Pause the pasta timer.” / “Cancel the pasta timer.” / “Stop” or “Stop the timer” while its alarm sounds.
+- “Set an alarm for 7 AM.” / “Wake me up at half past six tomorrow.” / “What alarms do I have?” / “Cancel my alarm.” / “Stop” while it sounds.
 - “Play Absolute Radio.” / “Play Mammoth.” / “Pause the music.” / “Set the music volume to thirty percent.” / “Turn it up.” / “Turn the volume down.” / “Louder.”
 - “Will it rain tomorrow?” / “What is the weather this week?”
 - “How do I defrost 400 grams of mince in my microwave?”
@@ -246,6 +247,8 @@ Ducking lowers `ducking.players` while any of the Echo's voice devices is busy: 
 `native_players` (optional) lists the native speaker entities behind the Music Assistant player, e.g. the Sonos members of the group; it defaults to `ducking.players`. When the Music Assistant player is idle but one of these is playing (Sonos app, Spotify Connect, AirPlay), the music view shows it and pause/next/stop, voice stop and shuffle act on that speaker's group coordinator. Music Assistant wins when both play.
 
 **Timers and restarts.** Home Assistant does not keep voice timers across a restart. The integration journals each Echo's timers in `.storage/echo_experience.timers` and starts them again with the time left once the Echo is back after a restart; one that ran out meanwhile is announced on the Echo. The same happens when the voice device's ESPHome entry is reloaded, which empties its timer list from Home Assistant 2026.12. Ringing alarms are not carried over.
+
+**Alarms.** An alarm belongs to the voice device that was asked and is kept in `.storage/echo_experience.alarms`. At its time the integration starts a one second timer named after it ("7 AM alarm") on that device, so the sound, the display and “stop” are those of a finished timer. A device that is away is tried every five seconds for an hour, also after a restart; then a persistent notification reports the missed alarm. Alarms ring once.
 
 `kiosk_hold` (optional) is Kiosk's Hold mode switch. Besides pinning a guide, the integration turns it on while the Echo has a running timer or a ringing alarm, or while music plays on its speaker (the selected speaker, or one of its `native_players` playing from another app), so the screen stays at full brightness instead of the screensaver, and turns it off once no timer runs, no alarm rings and the music has been stopped or paused for 20 seconds (track changes do not flicker it). Paused timers do not hold the screen. Set `"hold_while_music": false` in a profile to let the screen dim during music as before. It only releases a hold it set itself (a pinned guide keeps its own), takes the hold back if someone else releases it while a timer still runs, and records ownership in `.storage/echo_experience.screen_hold` so a hold left on across a restart is released.
 

@@ -19,6 +19,7 @@ from homeassistant.helpers.event import async_call_later, async_track_state_chan
 from .core import device_ids, identity, input_satellites
 from . import native
 from .timer_bridge import settle
+from .alarms import is_alarm, STOPPED as REPLY_ALARM
 
 DOMAIN='echo_experience'
 LEGACY_AUTOMATION_ID='1757961047860'
@@ -176,7 +177,8 @@ class StopRoute:
             status=outcome.get('status')
             if status=='dismissed':
                 self.keep_playing(p,target,user_input.context)
-                return REPLY_TIMER
+                names=outcome.get('timers') or []
+                return REPLY_ALARM if names and all(map(is_alarm,names)) else REPLY_TIMER
             if status in ('unconfirmed','failed'):return REPLY_UNCONFIRMED
             # "Stop the timer" with nothing sounding is about a running timer: the conversation agent's, not ours.
             if kind=='named':return None

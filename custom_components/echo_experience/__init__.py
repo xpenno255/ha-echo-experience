@@ -29,6 +29,7 @@ from . import frontend, dashboard, native
 from .stop_route import StopRoute, PLAYING
 from .screen_hold import ScreenHold
 from .timer_journal import TimerJournal
+from . import alarms
 from .timer_bridge import Timers, settle
 from .relay import WakeCue
 from .handoff import WakeHandoff
@@ -93,6 +94,9 @@ async def async_setup_entry(hass, entry):
     runtime.timer_journal=TimerJournal(hass,runtime)
     await feature('timer_journal',runtime.timer_journal.async_start())
     entry.async_on_unload(runtime.timer_journal.stop)
+    runtime.alarms=alarms.Alarms(hass,runtime)
+    await feature('alarms',runtime.alarms.async_start())
+    entry.async_on_unload(runtime.alarms.stop)
     entry.async_on_unload(entry.add_update_listener(async_options_updated))
     async def reload(call):await hass.config_entries.async_reload(entry.entry_id)
     async_register_admin_service(hass,DOMAIN,'reload',reload)
@@ -159,6 +163,7 @@ class Experience:
         self.dismiss_timeout=4
         self.screen_hold=None
         self.timer_journal=None
+        self.alarms=None
         self.stop_route=None
         self.wake_cue=None
         self.wake_handoff=None
@@ -246,6 +251,46 @@ class Experience:
             found=match_identity(p,device_id=origin)
             if found:return found
         return self.active_identity(p)
+
+    async def start_alarm(self,p,device_id,name):
+        """An alarm's time has come: a one second timer, so it sounds, shows and stops as a finished timer does."""
+        manager=self.timer_manager()
+        if manager is None:raise ValueError('Timer manager unavailable')
+        target=self.timer_identity(p,device_id)
+        if target['runtime'] in ('native','satellite'):
+            await settle(native.start_timer(self.hass,manager,target['device_id'],0,0,1,name))
+        else:
+            await self.hass.services.async_call('voice_satellite','start_timer',{'entity_id':target['satellite'],'name':name,'hours':0,'minutes':0,'seconds':1},blocking=True)
+        try:await self.publish(p,'timers')
+        except Exception:_LOGGER.warning('Could not show the alarm on %s',p['id'],exc_info=True)
+
+    def dot_ringing(self,p):
+        """A Dot rings and stops by itself and reports only its Timer ringing sensor."""
+        registry=er.async_get(self.hass)
+        return any(e.domain=='binary_sensor' and e.entity_id.endswith('_timer_ringing') and self.hass.states.is_state(e.entity_id,'on')
+                   for d in device_ids(p) if d for e in er.async_entries_for_device(registry,d))
+
+    async def alarm(self,p,args,origin):
+        """echo_alarm: the user's words decide where they are plain, the model's arguments only where they are not."""
+        if not self.alarms:raise ValueError('Alarms are not available right now.')
+        op,said=args['operation'],user_said()
+        words=alarms.plain(said)
+        heard=alarms.request(said) if said else None
+        if heard and heard[0].removesuffix('_all')==op:return await self.alarms.run(p,*heard,origin)
+        if op=='list':return await self.alarms.run(p,op,None,origin)
+        if op=='set':
+            if alarms.repeats(words):raise ValueError(alarms.ONE_DAY)
+            if said and not alarms.states_a_time(said):raise ValueError(alarms.NO_TIME)
+            here=p.get('area_id')
+            if any(area!=here and re.search(rf'\b(?:in|for) (?:the )?{re.escape(label)}\b',said.casefold()) for area,label in assist.area_names(self.hass)):
+                raise ValueError(alarms.OTHER_ROOM)
+        if op=='cancel' and said and not alarms.states_a_time(said):
+            # The model fills in a time nobody said ("my alarm for tomorrow morning" became 00:00). The day counts.
+            day=alarms.DAY.search(words)
+            when=alarms.only_day(day[0]) if day else None
+        else:when=alarms.from_model(args,said)
+        if op=='cancel' and when is None and alarms.cancels_all(said):op='cancel_all'
+        return await self.alarms.run(p,op,when,origin)
 
     def runtime_info(self,p):
         active=self.active_identity(p)
@@ -988,6 +1033,7 @@ class Experience:
                 else:raise ValueError('Unsupported timer operation')
             await self.publish(p,'timers')
             return {'timers':self.timers(p),'ringing':self.ringing_timers(p),'status':'completed',**extra}
+        if action=='alarm':return await self.alarm(p,args,origin)
         raise ValueError('Unsupported action')
 
 def set_for(timer):
@@ -1138,6 +1184,7 @@ class ExperienceAPI(llm.API):
             speakers=', '.join(x['name'] for x in p['speakers'])
             tools.extend([
                 ActionTool(self.runtime,p,'echo_timer','Manage native voice timers on THIS Echo only. Start a named timer with a duration in seconds; status lists running timers with remaining seconds plus any ringing (finished) alarms. Pause, resume or cancel a timer using its name (omit only if exactly one exists). add puts more time on a running timer: seconds is the amount to add (60 when the user gives no amount) and name is only for a timer the user named, never the amount; never start a new timer for "add 30 seconds". A finished timer whose alarm is sounding is no longer running: "stop", "stop the timer", "dismiss" or "cancel" while it rings means dismiss. cancel silences a ringing alarm first and otherwise cancels the running timer; dismiss only silences alarms. Never create or guess timer.* entities.',{vol.Required('operation'):vol.In(['start','status','pause','resume','cancel','dismiss','add']),vol.Optional('name'):str,vol.Optional('seconds'):vol.All(vol.Coerce(int),vol.Range(min=1,max=86400))},aliases=TIMER_ARGUMENT_ALIASES,value_aliases={'operation':TIMER_OPERATION_ALIASES}),
+                ActionTool(self.runtime,p,'echo_alarm','Alarms at a time of day on THIS Echo ("set an alarm for 7 AM", "wake me at 6:30 tomorrow"). set needs time, and day if one was said. list says which alarms are set. cancel removes one, by its time if several are set, or all of them. An alarm rings once. For a length of time ("in 20 minutes") use echo_timer. Answer with the message in the result.',{vol.Required('operation'):vol.In(['set','list','cancel']),vol.Optional('time',description='24 hour clock, HH:MM'):str,vol.Optional('day',description='today, tomorrow, a weekday, or YYYY-MM-DD. Leave out if none was said.'):str},aliases={'action':'operation','command':'operation','op':'operation','date':'day'},value_aliases={'operation':{'start':'set','create':'set','add':'set','status':'list','stop':'cancel','delete':'cancel','remove':'cancel','dismiss':'cancel'}}),
                 ActionTool(self.runtime,p,'echo_weather','Get the local forecast and display it on THIS Echo. Use for weather and rain questions. Choose today, tomorrow, next_hours (12 hours), or week.',{vol.Optional('period',default='today'):vol.In(['today','tomorrow','next_hours','week'])}),
                 ActionTool(self.runtime,p,'echo_convert','Calculate a unit conversion exactly and display the result. Arguments: value (the number to convert), from_unit and to_unit. Use for temperatures, weights, volumes and length/distance (millimetres, centimetres, metres, kilometres, inches, feet, yards, miles). Both singular and plural unit names are accepted. Plain cups, pints and fluid ounces are taken as metric cup, UK pint and UK fl oz unless a standard is stated; the note in the result says which, so say it. Never assume ingredient density.',{vol.Required('value'):vol.Coerce(float),vol.Required('from_unit'):str,vol.Required('to_unit'):str},aliases={'amount':'value'}),
                 ActionTool(self.runtime,p,'echo_music','Play music/radio or control playback on this Echo. Default is its selected music speaker. Optional speaker must be one of: '+speakers+'. Always set media_type for play/search: track for a song, album for an album, artist only when query is the band/artist name. The artist field is a separate filter; naming a performer does not make a song an artist request. Put only the title in query and the performer in artist. For album requests use query for the album title and omit the album field; album is only a filter for a track. Only set version if the user explicitly requests one. Standard studio releases are preferred automatically; do not ask about remasters or editions before calling this tool. Search resolves a title without playing. Play resolves tracks/artists/albums/playlists before queuing. For "shuffle my X playlist" use action play, media_type playlist, query X, shuffle true. "Play songs by X", "play some X", "play music by X" and "shuffle songs by X" are artist requests: media_type artist, query X. Every play sets shuffle: artists shuffle by default, songs/albums/playlists play in order; pass shuffle true or false only when the user says so (e.g. "shuffle the album Y" is play, album, shuffle true). For "shuffle this", "shuffle on" or "stop shuffling" use action shuffle with shuffle true/false and no query. This controls the current queue. Report shuffle only from the returned shuffle field. Pause/resume/next/previous/stop/shuffle act on whatever is currently playing on this Echo speaker, including music started from the Sonos app. If status is needs_clarification or not_found, ask a short question using the result; nothing has played. Never guess a URI. For louder or quieter with no number said ("turn it up", "turn the music down", "louder", "a bit quieter") use action volume_up or volume_down with no volume: each call moves one step; for "a lot louder" or "much quieter" pass steps 3. Use action volume, 0–100, only when the user says a number; the number is a percentage as said ("volume 5" is 5). "Full volume" or "max" is volume 100 and "right down" is volume 0; the integration limits the level and the result says what was set. "Mute" means pause and "unmute" means resume.',{vol.Required('action'):vol.In(['play','search','pause','resume','next','previous','stop','volume','volume_up','volume_down','shuffle']),vol.Optional('shuffle'):bool,vol.Optional('query'):str,vol.Optional('media_type'):vol.In(['track','artist','album','playlist','radio','podcast']),vol.Optional('artist'):str,vol.Optional('album'):str,vol.Optional('version'):str,vol.Optional('speaker'):str,vol.Optional('volume'):vol.All(vol.Coerce(float),vol.Range(min=0,max=100)),vol.Optional('steps'):vol.All(vol.Coerce(int),vol.Range(min=1,max=3))},value_aliases={'action':{'skip':'next'}}),

@@ -20,7 +20,7 @@ Echo Relay can also answer stop itself through the same `StopRoute` when the fix
 
 Order, for the Echo the input satellite feeds:
 
-1. **A sounding alarm.** Plain and named phrases silence it ("Timer stopped."). Since 0.28.4 so does any other short phrase with "stop" in it ("The next stop."), unless it is plainly another request. A music phrase goes straight to step 3.
+1. **A sounding alarm.** Plain and named phrases silence it ("Timer stopped.", or "Alarm stopped." for an alarm set for a time of day). Since 0.28.4 so does any other short phrase with "stop" in it ("The next stop."), unless it is plainly another request. A music phrase goes straight to step 3.
 2. **The Echo's own voice.** A plain stop while the Kiosk's Voice Satellite sensor reads `processing` or `responding` calls `vs_cancel`, which ends the turn on screen, and replies with nothing. If the sensor went idle less than two seconds ago the stop was said during the answer: nothing happens and the music keeps playing. Home Assistant's `assist_satellite` entity is no use here; it stays idle through a `vs_show` turn.
 3. **Music.** `media_player.media_stop` on the selected speaker, "Stopped." Since 0.11.2 a plain stop with nothing playing there does and says nothing; a music phrase is always carried out.
 

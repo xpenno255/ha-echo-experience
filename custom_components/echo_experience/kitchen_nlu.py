@@ -16,7 +16,7 @@ from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt
 
-from . import arithmetic, assist, core, lighting, local_music, power
+from . import alarms, arithmetic, assist, core, lighting, local_music, power
 from .kitchen_telemetry import KitchenTelemetry, MusicTiming
 from .radio import player_ready, radio_query, resolve_radio, start_radio
 
@@ -361,6 +361,11 @@ def recognize(text, room="kitchen", music=False):
     # Another room's lights, by the room's own name. Its on or off only: a level goes to Echo Home.
     if re.fullmatch(ROOM_LIGHTS, words):
         return "light.other", power.command(words)
+    try:
+        if alarm := alarms.request(words):
+            return "alarm." + alarm[0], alarm[1]
+    except ValueError as err:
+        return "alarm.refused", str(err)
     return timer_request(words)
 
 
@@ -550,6 +555,8 @@ class RoomPilot:
             return
         if any(t["id"] != event["timer_id"] for t in self.runtime.timers(profile)):
             return
+        if alarms.is_alarm(event.get("name")):
+            return  # "set the timer again" is not about an alarm
         try:
             seconds = int(event.get("total_seconds"))
         except (ValueError, TypeError, OverflowError):
@@ -598,6 +605,8 @@ class RoomPilot:
         now = dt.utcnow()
         recent = []
         for item in entity.timers:
+            if item.status == "finished" and alarms.is_alarm(item.name):
+                continue
             if item.status not in ("finished", "cancelled") or not item.ended_at:
                 return
             age = (now - item.ended_at).total_seconds()
@@ -881,6 +890,19 @@ class RoomPilot:
                                 pilot_repeat=repeat,
                             )
                             self.confirm_timer(args, result)
+                elif kind == "alarm.refused":
+                    answer = value
+                elif kind.startswith("alarm."):
+                    if not runtime.alarms or not runtime.alarms.ready:
+                        raise Defer("unavailable")
+                    if kind != "alarm.list":
+                        dispatch = time.monotonic()
+                    try:
+                        result = await runtime.alarms.run(p, kind.split(".")[1], value, origin)
+                        answer = result["message"]
+                    except ValueError as err:
+                        # Nothing was changed, and the reason is written to be spoken.
+                        answer, dispatch = str(err), None
                 else:
                     answer = self.read(p, kind, value, user)
                 if answer:

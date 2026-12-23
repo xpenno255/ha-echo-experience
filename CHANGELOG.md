@@ -1,5 +1,15 @@
 # Changes
 
+## 0.29.0 - Alarms at a time of day
+
+- "Set an alarm for 7 AM", "Wake me up at half past six tomorrow", "Set an alarm for Saturday at 9". The answer says the time and day that were understood: "Alarm set for 7 AM tomorrow." At that time the Echo that was asked rings as it does for a finished timer (the Show for requests made to the kitchen Dots), and "Alexa, stop" silences it.
+- "What alarms do I have?", "Cancel my alarm", "Cancel the 7 AM alarm", "Cancel tomorrow's alarm" and "Cancel all my alarms". Each Echo keeps its own alarms.
+- Without AM or PM the next time the clock shows it is meant: 6:30 said in the afternoon is this evening. "Wake me up at 6:30" is always the morning, and "tomorrow at 7" is 7 AM.
+- Alarms are kept in Home Assistant's storage, so they survive a restart. If the Echo is away at that moment it rings as soon as it is back, for up to an hour. After that a notification in Home Assistant says it did not ring.
+- An alarm rings once. "Every weekday" is refused rather than set for one day. There is no snooze yet.
+- Plain requests are handled without the language model. It has a new tool, `echo_alarm`, for other wordings. The conversation agent's prompt needs no change.
+- Restart Core after installing.
+
 ## 0.28.6 - The action sound is back, and a clearer reply when unsure
 
 - Lights, TVs, the Christmas tree, saved radio, music and "skip song" are confirmed with the short Brief Mode sound again instead of "OK.". The sound had only covered actions carried out by the language model, so it stopped as these moved to local handling. It needs the conversation fork 3.0.0 or later with `extended_openai_conversation.set_brief_mode` enabled; otherwise "OK." is spoken as before. Answers that say something, such as "The bedroom lights are already on.", are always spoken.

@@ -118,6 +118,10 @@
     "setup_failed_timer_journal": {
       "title": "Timers will not survive a restart",
       "description": "Setting up the timer journal failed: {error}. Running timers will be lost if Home Assistant restarts. See the log, then reload Echo Experience."
+    },
+    "setup_failed_alarms": {
+      "title": "Echo Experience alarms failed to start",
+      "description": "Alarms could not be read from storage: {error}\n\nNo alarm will ring until this is fixed. Everything else keeps working. Reload the integration to try again."
     }
   }
 }

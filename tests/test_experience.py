@@ -779,6 +779,7 @@ class SetupTest(unittest.IsolatedAsyncioTestCase):
    patch.object(module.dashboard,'async_manage',AsyncMock(side_effect=lambda hass,profiles,v,enabled=True:self.calls.setdefault('dashboard',(v,enabled)))),
    patch.object(module.StopRoute,'async_start',AsyncMock(side_effect=lambda:self.calls.setdefault('route',True))),
    patch.object(module.ScreenHold,'async_start',AsyncMock(side_effect=lambda:self.calls.setdefault('hold',True))),
+   patch.object(module.alarms.Alarms,'async_start',AsyncMock(side_effect=lambda:self.calls.setdefault('alarms',True))),
    patch.object(module.TimerJournal,'async_start',AsyncMock(side_effect=lambda:self.calls.setdefault('journal',True))),
    patch.object(module.LightHolds,'start',AsyncMock()),
    patch.object(module.DuckingManager,'async_start',AsyncMock()),
@@ -801,7 +802,7 @@ class SetupTest(unittest.IsolatedAsyncioTestCase):
  async def test_setup_wires_card_dashboard_route_and_reload_service(self):
   self.assertTrue(await module.async_setup_entry(self.hass,self.entry))
   version=json.loads((Path(__file__).resolve().parents[1]/'custom_components/echo_experience/manifest.json').read_text())['version']
-  self.assertEqual(self.calls,{'static':True,'resource':version,'dashboard':(version,False),'route':True,'hold':True,'journal':True})
+  self.assertEqual(self.calls,{'static':True,'resource':version,'dashboard':(version,False),'route':True,'hold':True,'journal':True,'alarms':True})
   self.assertIn('reload',self.admin,'reload is registered through the admin-only helper');self.assertNotIn('reload',self.services)
   self.assertIn('dismiss_timer',self.services)
   self.assertIn('set_kitchen_nlu',self.admin)
@@ -839,7 +840,7 @@ class SetupTest(unittest.IsolatedAsyncioTestCase):
   api=module.ExperienceAPI(self.hass,runtime)
   instance=await api.async_get_api_instance(NS(device_id='device-kitchen'))
   self.assertIn('ringing',instance.api_prompt);self.assertIn('dismiss',instance.api_prompt)
-  self.assertEqual({t.name for t in instance.tools},{'echo_timer','echo_weather','echo_convert','echo_music','echo_show'})
+  self.assertEqual({t.name for t in instance.tools},{'echo_timer','echo_alarm','echo_weather','echo_convert','echo_music','echo_show'})
   music=next(t for t in instance.tools if t.name=='echo_music')
   self.assertEqual(music.parameters({'action':'shuffle','shuffle':False}),{'action':'shuffle','shuffle':False})
   self.assertIn('Play songs by X',music.description)
