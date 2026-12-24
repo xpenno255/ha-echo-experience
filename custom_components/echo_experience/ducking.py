@@ -231,6 +231,7 @@ class DuckingManager:
             for player in list(self.leases):
                 if player not in desired or self.leases[player].get('restoring'):
                     await self._restore(player)
+            ducks = {}
             for player, factor in desired.items():
                 if player in self.leases:
                     continue  # Never multiply an already-ducked volume again.
@@ -242,11 +243,17 @@ class DuckingManager:
                 if target == current:
                     continue
                 self.leases[player] = {'original': current, 'ducked': target, 'before': current}
-                await self._save()  # Recovery must be durable before the volume change.
-                try:
-                    await self._set_volume(player, target)
-                except Exception:
-                    _LOGGER.warning('Could not duck %s; recovery record retained', player, exc_info=True)
+                ducks[player] = target
+            if ducks:
+                await self._save()  # Recovery must be durable before any volume change.
+                # Together: one after another, the last of the kitchen's went down 0.08 s after the first.
+                await asyncio.gather(*(self._duck(player, target) for player, target in ducks.items()))
+
+    async def _duck(self, player, target):
+        try:
+            await self._set_volume(player, target)
+        except Exception:
+            _LOGGER.warning('Could not duck %s; recovery record retained', player, exc_info=True)
 
     def turn_over(self, satellites):
         """A request these voice devices heard was carried out without anything being said (a volume step done

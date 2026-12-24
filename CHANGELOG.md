@@ -1,5 +1,10 @@
 # Changes
 
+## 0.29.1 - Speakers duck together
+
+- A room's speakers are all turned down at the same moment when an Echo starts listening. They were done one after another, so in the kitchen the dining room and Move speakers went down about 0.08 s after the first, and a speaker slow to answer held up the rest.
+- Restart Core after installing.
+
 ## 0.29.0 - Alarms at a time of day
 
 - "Set an alarm for 7 AM", "Wake me up at half past six tomorrow", "Set an alarm for Saturday at 9". The answer says the time and day that were understood: "Alarm set for 7 AM tomorrow." At that time the Echo that was asked rings as it does for a finished timer (the Show for requests made to the kitchen Dots), and "Alexa, stop" silences it.

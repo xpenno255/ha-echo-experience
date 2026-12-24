@@ -366,6 +366,24 @@ class DuckingTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.states['media_player.left'].attributes['volume_level'], .74)
         self.assertFalse(self.manager.leases)
 
+    async def test_speakers_go_down_together_and_the_journal_comes_first(self):
+        """A speaker slow to answer, or failing, holds up none of the others (2026-12-24)."""
+        both, asked = asyncio.Event(), []
+        async def slow(domain, service, data, **kwargs):
+            self.assertEqual(set(self.persisted['volumes']), {'media_player.left', 'media_player.right'})
+            asked.append(data['entity_id'])
+            if len(asked) == 2:
+                both.set()
+            await both.wait()  # neither is answered until both were asked
+            if data['entity_id'] == 'media_player.left':
+                raise RuntimeError('offline')
+        self.hass.services.async_call = AsyncMock(side_effect=slow)
+        self.set('assist_satellite.kitchen', 'listening')
+        async with asyncio.timeout(1):
+            await self.manager.async_reconcile()
+        self.assertEqual(asked, ['media_player.left', 'media_player.right'])
+        self.assertEqual(self.store.async_save.await_count, 1)
+
     async def test_failed_duck_does_not_leave_other_speakers_down(self):
         self.fail.add('media_player.left')
         await self.active()
