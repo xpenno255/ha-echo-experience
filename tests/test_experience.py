@@ -785,6 +785,7 @@ class SetupTest(unittest.IsolatedAsyncioTestCase):
    patch.object(module.DuckingManager,'async_start',AsyncMock()),
    patch.object(module.llm,'async_register_api',lambda hass,api:(lambda:None)),
    patch.object(module,'async_register_admin_service',lambda hass,d,n,h,**k:self.admin.__setitem__(n,h)),
+   patch('custom_components.echo_experience.voice.setup.async_register_admin_service',lambda hass,d,n,h,**k:self.admin.__setitem__(n,h)),
    patch('custom_components.echo_experience.kitchen_nlu.async_register_admin_service',lambda hass,d,n,h,**k:self.admin.__setitem__(n,h)),
    patch.object(module.ir,'async_create_issue',lambda hass,domain,key,**kw:self.issues.__setitem__(key,kw)),
    patch.object(module.ir,'async_delete_issue',lambda hass,domain,key:self.issues.pop(key,None)),

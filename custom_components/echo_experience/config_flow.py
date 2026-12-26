@@ -3,6 +3,8 @@ from homeassistant.config_entries import ConfigFlow, OptionsFlow
 from homeassistant.core import callback
 from homeassistant.helpers.selector import AreaSelector, AreaSelectorConfig, SelectSelector, SelectSelectorConfig, SelectSelectorMode
 import voluptuous as vol
+from .voice.rooms import ROOM
+from .voice.setup import RoomFlow
 from .core import room_config, MUSIC_STYLES, MUSIC_STYLES_OPTION, RUNTIMES, VOICE_OUTPUTS, music_style, stored_music_styles
 import json
 
@@ -23,6 +25,11 @@ class EchoExperienceFlow(ConfigFlow, domain='echo_experience'):
                 return self.async_show_form(step_id='user', errors={'base':'invalid_profiles'})
             return self.async_create_entry(title='Echo Experience',data={},options={'manage_dashboard':True})
         return self.async_show_form(step_id='user')
+
+    @classmethod
+    @callback
+    def async_get_supported_subentry_types(cls, config_entry):
+        return {ROOM:RoomFlow}
 
     @staticmethod
     @callback

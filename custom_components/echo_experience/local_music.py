@@ -6,6 +6,7 @@ import logging
 import re
 import time
 
+from .core import SENDING
 from .radio import ACK_WAIT, player_ready
 
 _LOGGER = logging.getLogger(__name__)
@@ -130,6 +131,12 @@ async def dispatch(pilot, profile, request, user, satellite, args, timing):
     gate = asyncio.ensure_future(written.wait())
     try:
         await asyncio.wait({task, gate}, timeout=RESOLVE_WAIT, return_when=asyncio.FIRST_COMPLETED)
+    except asyncio.CancelledError:
+        # On the shared path a request that was replaced while its music was still being looked up plays nothing.
+        if SENDING.get() is not None and not written.is_set():
+            abandoned.append(True)
+            task.cancel()
+        raise
     finally:
         gate.cancel()
     if written.is_set():

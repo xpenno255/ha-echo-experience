@@ -1,0 +1,434 @@
+"""The language model, for what the rules do not decide.
+
+A tool call is made by the turn's owner, never by Home Assistant: everything added to the chat log is added whole and
+marked external. Text is only streamed there for the answer call, and only when the device that listened is the one to
+speak, because Home Assistant starts speaking on it by itself once 60 characters have come in.
+"""
+
+import asyncio
+from dataclasses import dataclass, replace
+import json
+import logging
+
+try:
+    from probatio import to_openapi as convert
+except ImportError:
+    from voluptuous_openapi import convert
+
+from homeassistant.components import conversation
+from homeassistant.components.homeassistant.exposed_entities import async_should_expose
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er, llm, template
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+
+from ..core import said_seconds
+from . import answers
+
+_LOGGER = logging.getLogger(__name__)
+FORK = "extended_openai_conversation"
+TURN_LIMIT = 10
+FIRST_LIMIT = 6
+# Home Assistant starts speaking a streamed answer after this many characters, and then says only what is streamed.
+SPOKEN_FROM = 60
+LONGEST = 2000
+# At most this many requests at once: more overflow the server's prefix cache and every one becomes slow.
+TOGETHER = 2
+STUCK = "Sorry, I got stuck on that. Could you say it another way?"
+UNREACHABLE = "Sorry, I can't reach the language model just now."
+FAILED = "Something went wrong."
+FAILED_OPENINGS = ("The action failed.", "That action failed.")
+# With no tool allowed, a model that wants one more can return an empty message. It is then asked once more, with
+# this. It is not said every time: it makes the model read out a poor search result when it knows the answer.
+NUDGE = ("Do not call any more tools. Answer now, in one or two short sentences, from the results "
+         "above; if they do not settle it, say what they show.")
+# Tools that only look. Everything else may change the house and is sent once, by the owner.
+READS = {"echo_weather", "echo_convert", "echo_guide", "search_web", "calculate", "convert_units", "date_info", "search_wikipedia"}
+
+
+class Unreachable(Exception):
+    pass
+
+
+class Stuck(Exception):
+    pass
+
+
+@dataclass
+class Settings:
+    url: str
+    key: str
+    model: str
+    prompt: str
+    apis: list
+    extra: dict
+    max_tokens: int = 2048
+    temperature: float = 0.0
+    top_p: float = 1.0
+    services: bool = True
+
+
+def settings_from_fork(hass, title="Echo Home"):
+    """The model, prompt and tools Echo Home uses, read where they are kept today, so both paths stay the same."""
+    for entry in hass.config_entries.async_entries(FORK):
+        for sub in entry.subentries.values():
+            if sub.subentry_type == "conversation" and sub.title == title:
+                data = sub.data
+                try:
+                    extra = json.loads(data.get("extra_body") or "{}")
+                except ValueError:
+                    extra = {}
+                return Settings(
+                    url=str(entry.data["base_url"]).rstrip("/"), key=entry.data.get("api_key") or "none",
+                    model=data["chat_model"], prompt=data["prompt"], apis=list(data.get("llm_hass_api") or []),
+                    extra=extra, max_tokens=data.get("max_tokens", 2048), temperature=data.get("temperature", 0),
+                    top_p=data.get("top_p", 1), services="execute_services" in (data.get("functions") or ""),
+                )
+    return None
+
+
+# ---- tools -------------------------------------------------------------------------------------
+
+SERVICES_TOOL = {
+    "name": "execute_services",
+    "description": "Use this function to execute service of devices in Home Assistant.",
+    "parameters": {"type": "object", "properties": {"list": {"type": "array", "items": {"type": "object", "properties": {
+        "domain": {"type": "string", "description": "The domain of the service"},
+        "service": {"type": "string", "description": "The service to be called"},
+        "service_data": {"type": "object", "description": "The service data object to indicate what to control.",
+                         "properties": {"entity_id": {"type": "string", "description": "The entity_id retrieved from available devices. It must start with domain, followed by dot character."}},
+                         "required": ["entity_id"]},
+    }, "required": ["domain", "service", "service_data"]}}}},
+}
+
+
+def _strict(schema):
+    if not isinstance(schema, dict):
+        return
+    if schema.get("type") == "object":
+        schema.setdefault("strict", True)
+        schema.setdefault("additionalProperties", False)
+        if "properties" not in schema:
+            return
+        schema.setdefault("required", [])
+        for name, prop in schema["properties"].items():
+            if not isinstance(prop, dict):
+                continue
+            _strict(prop)
+            if name not in schema["required"]:
+                kind = prop.setdefault("type", "string")
+                prop["type"] = [*kind, "null"] if isinstance(kind, list) and "null" not in kind else kind if isinstance(kind, list) else [kind, "null"]
+                # Left out of "required", the model drops the name of a timer it was given one for.
+                if name == "name":
+                    schema["required"].append(name)
+    elif schema.get("type") == "array" and "items" in schema:
+        _strict(schema["items"])
+
+
+def tool_specs(api):
+    specs = []
+    for tool in api.tools:
+        schema = convert(tool.parameters, custom_serializer=api.custom_serializer or llm.selector_serializer)
+        if not isinstance(schema, dict):
+            schema = {"type": "object", "properties": {}, "required": []}
+        _strict(schema)
+        specs.append({"name": tool.name, "description": tool.description or "", "parameters": schema})
+    return specs
+
+
+def find(specs, name):
+    """The tool the model named: exactly, else the only one that differs just in - against _."""
+    if any(s["name"] == name for s in specs):
+        return name
+    alike = [s["name"] for s in specs if s["name"].replace("-", "_") == name.replace("-", "_")]
+    return alike[0] if len(alike) == 1 else None
+
+
+def exposed(hass):
+    registry = er.async_get(hass)
+    rows = []
+    for state in hass.states.async_all():
+        if async_should_expose(hass, conversation.DOMAIN, state.entity_id):
+            entry = registry.async_get(state.entity_id)
+            rows.append({"entity_id": state.entity_id, "name": state.name, "state": state.state,
+                         "aliases": [str(a) for a in entry.aliases] if entry and entry.aliases else []})
+    return rows
+
+
+async def run_services(hass, args, names, context):
+    """The plain service tool: exposed entities only, stopping at the first that is refused."""
+    calls = []
+    for item in args.get("list") or []:  # all are checked before any is sent
+        data = dict(item.get("service_data") or {})
+        ids = data.get("entity_id")
+        ids = [i.strip() for i in ids.split(",")] if isinstance(ids, str) else ids
+        if not ids or any(i not in names or hass.states.get(i) is None for i in ids):
+            return {"error": "Name one of the available devices."}
+        if not hass.services.has_service(item.get("domain", ""), item.get("service", "")):
+            return {"error": "That action does not exist."}
+        calls.append((item["domain"], item["service"], {**data, "entity_id": ids}))
+    for call in calls:
+        try:
+            await hass.services.async_call(*call, blocking=True, context=context)
+        except HomeAssistantError as err:
+            return {"error": str(err)}
+    return {"success": True} if calls else {"error": "Nothing was asked for."}
+
+
+# ---- the server --------------------------------------------------------------------------------
+
+@dataclass
+class Message:
+    text: str
+    calls: list
+
+
+class Client:
+    def __init__(self, hass):
+        self.hass = hass
+        self.slots = asyncio.Semaphore(TOGETHER)
+
+    async def ask(self, settings, messages, specs, *, tools, heard=None, first=None):
+        """One request. heard is given the text as it arrives; without it the message is only returned whole."""
+        body = {**settings.extra, "model": settings.model, "messages": messages, "stream": True,
+                "max_tokens": settings.max_tokens, "temperature": settings.temperature, "top_p": settings.top_p}
+        if specs:
+            body["tools"] = [{"type": "function", "function": s} for s in specs]
+            body["tool_choice"] = "auto" if tools else "none"
+        text, calls, finish = [], {}, None
+        async with self.slots:
+            try:
+                async with asyncio.timeout(FIRST_LIMIT) as limit:
+                    async with async_get_clientsession(self.hass).post(
+                        f"{settings.url}/chat/completions", json=body, headers={"Authorization": f"Bearer {settings.key}"}
+                    ) as response:
+                        if response.status != 200:
+                            _LOGGER.error("The language model answered %s: %.300s", response.status, await response.text())
+                            raise Unreachable
+                        async for line in response.content:
+                            if not line.startswith(b"data:"):
+                                continue
+                            line = line[5:].strip()
+                            if line == b"[DONE]":
+                                break
+                            choices = json.loads(line).get("choices")
+                            if not choices:
+                                continue
+                            limit.reschedule(None)  # it is talking: the turn's own limit applies from here
+                            delta = choices[0].get("delta") or {}
+                            if delta.get("content"):
+                                if first:
+                                    first()
+                                text.append(delta["content"])
+                                if heard:
+                                    heard(delta["content"])
+                            for part in delta.get("tool_calls") or ():
+                                if first:
+                                    first()
+                                call = calls.setdefault(part.get("index", 0), {"id": "", "name": "", "arguments": ""})
+                                call["id"] = part.get("id") or call["id"]
+                                function = part.get("function") or {}
+                                call["name"] += function.get("name") or ""
+                                call["arguments"] += function.get("arguments") or ""
+                            finish = choices[0].get("finish_reason") or finish
+            except (OSError, TimeoutError, ValueError) as err:  # aiohttp's connection errors are OSErrors or below
+                raise Unreachable from err
+            except Exception as err:
+                if type(err).__module__.startswith("aiohttp"):
+                    raise Unreachable from err
+                raise
+        if finish == "length":
+            raise Stuck("too long")
+        parsed = []
+        for key in sorted(calls):
+            try:
+                args = json.loads(calls[key]["arguments"] or "{}")
+            except ValueError as err:
+                raise Stuck("arguments") from err
+            parsed.append((calls[key]["id"], calls[key]["name"], args if isinstance(args, dict) else {}))
+        return Message("".join(text), parsed)
+
+
+def reworded(text):
+    for opening in FAILED_OPENINGS:
+        if text.startswith(opening):
+            return FAILED + text[len(opening):]
+    return text
+
+
+def as_messages(contents):
+    out = []
+    for c in contents:
+        if c.role in ("system", "user"):
+            out.append({"role": c.role, "content": c.content})
+        elif c.role == "assistant":
+            row = {"role": "assistant"}
+            if c.content:
+                row["content"] = c.content
+            if c.tool_calls:
+                row["tool_calls"] = [{"id": t.id, "type": "function", "function": {"name": t.tool_name, "arguments": json.dumps(t.tool_args)}} for t in c.tool_calls]
+            out.append(row)
+        elif c.role == "tool_result":
+            out.append({"role": "tool", "tool_call_id": c.tool_call_id, "content": json.dumps(c.result.data, default=str)})
+    return out
+
+
+def rambling(text):
+    """The model going round in circles, or on and on: what comes next is not worth hearing."""
+    tail = text[-40:]
+    return len(text) > LONGEST or (len(tail) == 40 and text.count(tail) >= 3)
+
+
+def _outcome(turn):
+    """What to say when the model says nothing. A command is only said to be done when all of it was accepted."""
+    return answers.DONE if turn.done else FAILED if turn.claims else STUCK
+
+
+class Brain:
+    def __init__(self, hass, owner):
+        self.hass, self.owner, self.client = hass, owner, Client(hass)
+
+    async def answer(self, agent_id, turn, request, log, settings, *, stream):
+        """What to say. Everything done on the way is in the chat log and in the turn's claims."""
+        try:
+            async with asyncio.timeout(TURN_LIMIT):
+                return await self._answer(agent_id, turn, request, log, settings, stream)
+        except (Unreachable, TimeoutError, Stuck) as err:
+            _LOGGER.warning("Turn %s: no usable answer (%s)", turn.number, err or type(err).__name__)
+            sorry = UNREACHABLE if isinstance(err, Unreachable) else STUCK
+        except Exception:
+            _LOGGER.exception("Turn %s: the answer failed", turn.number)
+            sorry = FAILED
+        if len(turn.spoken) > SPOKEN_FROM:
+            return turn.spoken.strip()  # it is being said already, and nothing can be put in its place
+        return FAILED if turn.touched else sorry
+
+    async def _answer(self, agent_id, turn, request, log, settings, stream):
+        context = request.as_llm_context("echo_experience")
+        api = await llm.async_get_api(self.hass, settings.apis, llm_context=context) if settings.apis else None
+        log.llm_api = api
+        rows = exposed(self.hass)
+        specs = [SERVICES_TOOL] if settings.services else []
+        specs += tool_specs(api) if api else []
+        prompt = template.Template(settings.prompt, self.hass).async_render(
+            {"ha_name": self.hass.config.location_name, "exposed_entities": rows, "current_device_id": turn.acts,
+             "user_input": request, "skills": []}, parse_result=False)
+        log.content[0] = conversation.SystemContent(content=str(prompt))
+        # The words as the rules left them (no wake word, a mishearing put right), for the model and for the tools,
+        # which read what was said from here.
+        last = next(i for i in reversed(range(len(log.content))) if log.content[i].role == "user")
+        log.content[last] = replace(log.content[last], content=request.text)
+        names = {r["entity_id"] for r in rows}
+        asked = 0
+
+        async def ask(*, tools, nudge=False):
+            nonlocal asked
+            asked += 1
+            step = f"model_{asked}"
+            messages = as_messages(log.content) + ([{"role": "user", "content": NUDGE}] if nudge else [])
+            turn.mark(step)
+            first = lambda: turn.mark(step + "_first")
+            try:
+                if stream and not tools:
+                    return Message(await self._streamed(agent_id, turn, log, settings, messages, specs, first), [])
+                return await self.client.ask(settings, messages, specs, tools=tools, first=first)
+            finally:
+                turn.mark(step + "_done")
+
+        # With the tools. Once more only when a call was refused and nothing at all has been changed.
+        for _ in range(2):
+            message = await ask(tools=True)
+            if not message.calls:
+                return reworded(message.text).strip() or _outcome(turn)
+            results = await self._run(agent_id, turn, log, context, specs, names, message)
+            said = [answers.sentence(*r) for r in results]
+            if all(s is not None for s in said):
+                return answers.joined(said)
+            if turn.touched or not any(failed for *_, failed in results):
+                break
+        # The answer in words, asked for once more if it comes back empty.
+        for nudge in (False, True):
+            message = await ask(tools=False, nudge=nudge)
+            if text := reworded(message.text).strip():
+                return text
+        return _outcome(turn)
+
+    async def _streamed(self, agent_id, turn, log, settings, messages, specs, first):
+        """The answer call: its text goes to the chat log as it comes, so a long one is spoken from its first words."""
+        parts = asyncio.Queue()
+        task = asyncio.ensure_future(self.client.ask(settings, messages, specs, tools=False, heard=parts.put_nowait, first=first))
+        task.add_done_callback(lambda _t: parts.put_nowait(None))
+
+        async def deltas():
+            yield {"role": "assistant"}
+            held = ""
+            opening = True
+            while (part := await parts.get()) is not None:
+                if opening:
+                    held += part
+                    if any(o.startswith(held) for o in FAILED_OPENINGS):
+                        continue
+                    part, opening = reworded(held), False
+                turn.spoken += part
+                yield {"content": part}
+                if rambling(turn.spoken):
+                    _LOGGER.warning("Turn %s: the answer was cut off at %s characters", turn.number, len(turn.spoken))
+                    task.cancel()
+                    return
+            if opening and held:
+                turn.spoken = reworded(held)
+                yield {"content": turn.spoken}
+
+        try:
+            async for _content in log.async_add_delta_content_stream(agent_id, deltas()):
+                pass
+            if not task.cancelling():
+                await task
+        finally:
+            task.cancel()
+        return turn.spoken.strip()
+
+    async def _run(self, agent_id, turn, log, context, specs, names, message):
+        calls = []
+        for number, (key, name, args) in enumerate(message.calls):
+            known = find(specs, name)
+            if name == "echo_timer" and args.get("operation") in ("start", "add") and len(message.calls) == 1:
+                # The model has turned "a quarter of an hour" into 450 seconds. A length that was said is the length.
+                if (said := said_seconds(turn.text)) and args.get("seconds") != said:
+                    args = {**args, "seconds": said}
+            calls.append(llm.ToolInput(id=key or f"call_{turn.number}_{number}", tool_name=known or name, tool_args=args, external=True))
+        log.async_add_assistant_content_without_tools(
+            conversation.AssistantContent(agent_id=agent_id, content=message.text or None, tool_calls=calls))
+        out = []
+        for call in calls:
+            name = call.tool_name
+            turn.tools.append(name)
+            if find(specs, name) is None:
+                data, failed = {"error": "There is no such tool."}, True
+            else:
+                data, failed = await self._one(turn, log, context, names, call)
+            log.async_add_assistant_content_without_tools(conversation.ToolResultContent(
+                agent_id=agent_id, tool_call_id=call.id, tool_name=name, result=llm.ToolResult(data=data, error=failed)))
+            out.append((name, call.tool_args, data, failed))
+        return out
+
+    async def _one(self, turn, log, context, names, call):
+        name = call.tool_name
+
+        async def work():
+            if name == "execute_services":
+                return await run_services(self.hass, call.tool_args, names, context.context)
+            result = await log.llm_api.async_call_tool(call)
+            return result
+
+        try:
+            if name.split("__")[-1] in READS or (name == "echo_timer" and call.tool_args.get("operation") == "status"):
+                result = await work()
+            else:
+                result = await self.owner.send(turn, name, work)
+        except asyncio.CancelledError:
+            raise
+        except Exception as err:  # noqa: BLE001 - the model is told, and says so
+            _LOGGER.warning("Turn %s: %s failed (%s)", turn.number, name, err)
+            return {"error": str(err) or type(err).__name__}, True
+        data = getattr(result, "data", result)
+        return data, bool(getattr(result, "error", False)) or (isinstance(data, dict) and "error" in data)

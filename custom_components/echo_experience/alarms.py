@@ -19,7 +19,7 @@ from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
-from .core import device_ids, match_identity, timer_words
+from .core import sending, device_ids, match_identity, timer_words
 
 _LOGGER = logging.getLogger(__name__)
 STORE_KEY = 'echo_experience.alarms'
@@ -329,6 +329,7 @@ class Alarms:
         self.tasks.clear()
 
     async def save(self):
+        sending()
         await self.store.async_save({'alarms': [dict(a) for a in self.alarms]})
 
     @callback

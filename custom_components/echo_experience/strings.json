@@ -64,6 +64,17 @@
         "screen": "Room screen",
         "listener": "Assistant that heard the request"
       }
+    },
+    "room_reply": {
+      "options": {
+        "auto": "The display if there is one, else the device that heard you",
+        "heard": "The device that heard you"
+      }
+    },
+    "room_timers": {
+      "options": {
+        "auto": "The display if there is one, else the device that heard you"
+      }
     }
   },
   "issues": {
@@ -122,6 +133,66 @@
     "setup_failed_alarms": {
       "title": "Echo Experience alarms failed to start",
       "description": "Alarms could not be read from storage: {error}\n\nNo alarm will ring until this is fixed. Everything else keeps working. Reload the integration to try again."
+    }
+  },
+  "config_subentries": {
+    "room": {
+      "initiate_flow": {
+        "user": "Add room",
+        "reconfigure": "Change room"
+      },
+      "entry_type": "Room",
+      "step": {
+        "user": {
+          "title": "Add a room",
+          "description": "Rooms work without this, from the devices found in their area. Add one to choose for yourself.",
+          "data": {
+            "area_id": "Room"
+          }
+        },
+        "room": {
+          "title": "{room}",
+          "description": "Displays in this room: {displays}. Lights and the TV are found from the area.",
+          "data": {
+            "listeners": "Listening devices",
+            "music_player": "Music speaker",
+            "volume_step": "Volume step",
+            "volume_max": "Loudest by voice"
+          },
+          "data_description": {
+            "listeners": "The devices that hear requests in this room. Each belongs to one room.",
+            "music_player": "The Music Assistant speaker or group that plays music here. Leave empty for a room without music.",
+            "volume_step": "How far one \"turn it up\" or \"turn it down\" goes.",
+            "volume_max": "Spoken requests go no louder than this."
+          }
+        },
+        "outputs": {
+          "title": "{room}: replies and timers",
+          "description": "This room has more than one device.",
+          "data": {
+            "reply": "Spoken replies",
+            "timers": "Timers and alarms ring on"
+          },
+          "data_description": {
+            "reply": "If the chosen device is off, the one that heard you answers.",
+            "timers": "One device for the whole room, so \"stop the timer\" and \"how long is left\" work from all of them."
+          }
+        }
+      },
+      "error": {
+        "already_set_up": "This room is already in the list.",
+        "no_listener": "Choose at least one listening device. There is no display in this room that could listen instead.",
+        "listener_twice": "A device is in the list twice.",
+        "listener_is_display": "A display cannot be chosen as a listening device.",
+        "listener_elsewhere": "One of these devices belongs to another room. Remove it there first.",
+        "reply_elsewhere": "The device for replies is not in this room.",
+        "timers_elsewhere": "The device for timers is not in this room.",
+        "volume": "The volume step must be 1 to 50% and the loudest level 5 to 100%."
+      },
+      "abort": {
+        "not_loaded": "Echo Experience must be running, with area_routing in echo_experience.json.",
+        "reconfigure_successful": "Saved. It works from the next request; nothing was restarted."
+      }
     }
   }
 }

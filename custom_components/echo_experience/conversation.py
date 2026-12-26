@@ -4,12 +4,14 @@ from homeassistant.const import MATCH_ALL
 
 from .relay import Relay
 from .core import identities
+from .voice.agent import EchoAssistant
 
 DOMAIN = 'echo_experience'
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
-    async_add_entities([EchoRelayAgent(hass.data[DOMAIN], entry)])
+    runtime = hass.data[DOMAIN]
+    async_add_entities([EchoRelayAgent(runtime, entry), EchoAssistant(runtime, entry)])
 
 
 class EchoRelayAgent(ConversationEntity):

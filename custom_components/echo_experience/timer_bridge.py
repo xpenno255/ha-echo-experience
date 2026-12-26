@@ -17,6 +17,8 @@ import logging
 import math
 from datetime import timedelta
 
+from .core import sending
+
 _LOGGER = logging.getLogger(__name__)
 LIST_DOMAIN = 'timer_list'
 _warned = set()
@@ -151,6 +153,7 @@ class Timers:
         return manager_device(self.manager, device_id)
 
     async def start_timer(self, device_id, hours=None, minutes=None, seconds=None, language=None, name=None):
+        sending()
         entity = self.list_for(device_id)
         if entity is None:
             if self.manager is None:
@@ -163,24 +166,28 @@ class Timers:
         return await entity.async_create_timer(name=name, duration=duration)
 
     async def cancel_timer(self, timer_id):
+        sending()
         entity = self._owner(timer_id)
         if entity is None:
             return self.manager.cancel_timer(timer_id)
         await entity.async_cancel_timer(timer_id)
 
     async def pause_timer(self, timer_id):
+        sending()
         entity = self._owner(timer_id)
         if entity is None:
             return self.manager.pause_timer(timer_id)
         await entity.async_pause_timer(timer_id)
 
     async def unpause_timer(self, timer_id):
+        sending()
         entity = self._owner(timer_id)
         if entity is None:
             return self.manager.unpause_timer(timer_id)
         await entity.async_unpause_timer(timer_id)
 
     async def add_time(self, timer_id, seconds):
+        sending()
         entity = self._owner(timer_id)
         if entity is None:
             return self.manager.add_time(timer_id, seconds)

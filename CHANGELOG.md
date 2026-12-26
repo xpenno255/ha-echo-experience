@@ -1,5 +1,17 @@
 # Changes
 
+## 0.31.0 - One voice assistant for every room, and a page for each room
+
+- **Echo Assistant** (`conversation.echo_assistant`) is a new conversation agent that handles a request the same way in every room: the same rules in the same order, then the language model, then the same wording. Nothing uses it until an Assist pipeline does. Echo Relay and the Extended OpenAI agent stay as they were, so going back is choosing the old pipeline again.
+- It takes its model, prompt and tools from the Extended OpenAI agent's settings, which must therefore stay installed.
+- The outcome that is spoken comes from what Home Assistant did. A command that failed is never answered with "OK.", a command that may have been sent is never sent a second time, and a request that is replaced before anything was sent changes nothing.
+- **Rooms.** Settings > Devices & services > Echo Experience > Add room. Each room has its listening devices, music player, volume step and loudest level and, where there is a choice, the devices that answer and that keep the timers. A room without a page works from what is found in its area, as before. A saved room counts from the next request, without a reload. See `docs/rooms.md`.
+- New actions `echo_experience.export_rooms` and `echo_experience.import_rooms` save all rooms to a file and put them back.
+- "Dim the lights to thirty percent" works. A light level in words was refused in every room.
+- Household energy and the outdoor temperature are answered without the model in every room with Echo Assistant, not only in the kitchen.
+- Shutting down Home Assistant no longer logs an error about a listener that was already removed.
+- Restart Core after installing.
+
 ## 0.30.0 - Volume by voice works the same in every room
 
 - "Turn up the volume", "turn it down", "set the volume to 40", "a lot louder" and "mute" are carried out at once in every room with a music speaker. Until now only requests heard by the kitchen's speakers were; elsewhere the model handled them, which took longer and spoke over the music.

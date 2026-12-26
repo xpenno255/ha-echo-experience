@@ -24,7 +24,7 @@ from .music_fallback import resolve_with_fallback
 from .music_backend import MusicBackend
 from .albums import album_args, resolve_latest
 from .ducking import DuckingManager
-from .core import validate_profiles, route_profile, convert, VIEWS, normalize_timer_name, match_timers, timer_words, spoken_seconds, apply_profile_options, identity, identities, match_identity, satellites, device_ids, runtime_overrides, input_satellites, volume_level, forecast_brief, DEFAULT_VOLUME_MAX
+from .core import validate_profiles, route_profile, convert, VIEWS, normalize_timer_name, match_timers, timer_words, spoken_seconds, apply_profile_options, identity, identities, match_identity, satellites, device_ids, runtime_overrides, input_satellites, volume_level, forecast_brief, DEFAULT_VOLUME_MAX, VOICE_AGENTS
 from . import frontend, dashboard, native
 from .stop_route import StopRoute, PLAYING
 from .screen_hold import ScreenHold
@@ -35,6 +35,7 @@ from .relay import WakeCue
 from .handoff import WakeHandoff
 from .areas import AreaRouter
 from .core import room_config, lighting_rules
+from .voice.setup import room_services
 from . import assist, early, lighting, power
 from .light_holds import LightHolds
 from .kitchen_nlu import RoomPilot, setup_rooms
@@ -63,7 +64,8 @@ async def async_setup_entry(hass, entry):
     # Native Kiosk Satellite identities come from the profile or the Kiosk ESPHome device; never fatal.
     native.derive_identities(hass,runtime.profiles)
     if config.get('area_routing'):
-        AreaRouter(runtime,config['area_routing']).start(entry)
+        runtime.router=AreaRouter(runtime,config['area_routing'],entry)
+        runtime.router.start(entry)
     if config.get('lighting_holds'):
         runtime.holds=LightHolds(runtime,config['lighting_holds'])
         await runtime.holds.start(entry)
@@ -97,7 +99,9 @@ async def async_setup_entry(hass, entry):
     runtime.alarms=alarms.Alarms(hass,runtime)
     await feature('alarms',runtime.alarms.async_start())
     entry.async_on_unload(runtime.alarms.stop)
+    runtime.saved_options=dict(entry.options)
     entry.async_on_unload(entry.add_update_listener(async_options_updated))
+    room_services(hass,entry,runtime)
     async def reload(call):await hass.config_entries.async_reload(entry.entry_id)
     async_register_admin_service(hass,DOMAIN,'reload',reload)
     entry.async_on_unload(lambda:hass.services.async_remove(DOMAIN,'reload'))
@@ -134,6 +138,11 @@ async def dismiss_timer_service(hass,runtime,call):
     return await runtime.dismiss_for_device(call.data['device_id'],call.data.get('name'))
 
 async def async_options_updated(hass, entry):
+    runtime=hass.data.get(DOMAIN)
+    # A room's settings are taken over as they are saved: a reload would forget ringing alarms and lowered music.
+    if runtime and runtime.router and runtime.saved_options==dict(entry.options):
+        runtime.router.refresh()
+        return
     await hass.config_entries.async_reload(entry.entry_id)
 
 async def async_unload_entry(hass, entry):
@@ -173,6 +182,9 @@ class Experience:
         self.ducking=None
         self.turns=None
         self.native_waiters=[]
+        # Rooms set up by hand, {area: settings}, and what finds the devices of all of them.
+        self.rooms={}
+        self.router=None
 
     def profile(self,slug):
         return next((p for p in self.profiles if p['id']==slug),None)
@@ -794,7 +806,7 @@ class Experience:
     def relay_control(self,p,origin):
         """A configured input may control its room directly when the screen is down."""
         if (not origin or not p or p.get('area_id') not in self.assist_areas
-                or p.get('relay',{}).get('fallback_agent')!='conversation.echo_home'
+                or p.get('relay',{}).get('fallback_agent') not in VOICE_AGENTS
                 or self.profile_for_input(origin)!=p):
             return None
         matches=[s for s in input_satellites(p) if self.device_of(s)==origin]
@@ -1214,7 +1226,7 @@ class ExperienceAPI(llm.API):
                 tools.append(ActionTool(self.runtime,p,'echo_lights',description,schema))
             if not p.get('screenless'):
                 tools.append(ActionTool(self.runtime,p,'echo_show','Open a view on THIS Echo when asked to show the home screen, timers, music, weather, guides or home controls.',{vol.Required('view'):vol.In(VIEWS)}))
-        elif getattr(context,'agent_id',None)=='conversation.echo_home' and context.device_id:
+        elif getattr(context,'agent_id',None) in VOICE_AGENTS and context.device_id:
             # Direct fallback on an input Dot keeps timers and screen tools with the Show.
             room=self.runtime.profile_for_input(context.device_id)
             if self.runtime.relay_control(room,context.device_id):

@@ -38,6 +38,7 @@ class DuckingManager:
         Echo after its input satellite has gone idle and leaves Home Assistant's satellite entity idle throughout,
         so only that sensor says the Echo is still working out or speaking the answer."""
         self.hass = hass
+        self.stop_listener = None
         self.clock = clock
         self.store = store if store is not None else Store(hass, 1, 'echo_experience.ducking')
         self.voice_sensor = voice_sensor
@@ -92,7 +93,8 @@ class DuckingManager:
         if self.later is None:
             self.later = lambda delay: async_call_later(self.hass, delay, self._changed)
         self.unsubscribers.append(async_track_time_interval(self.hass, self._changed, timedelta(seconds=1)))
-        self.unsubscribers.append(self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, self._stopping))
+        self.stop_listener = self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, self._stopping)
+        self.unsubscribers.append(self.stop_listener)
         await self.async_reconcile()
 
     @callback
@@ -112,6 +114,9 @@ class DuckingManager:
                 _LOGGER.exception('Could not update music ducking; volume journal retained')
 
     async def _stopping(self, _event):
+        # Fired, so already unsubscribed: doing it again is logged as an error at every shutdown.
+        if self.stop_listener in self.unsubscribers:
+            self.unsubscribers.remove(self.stop_listener)
         await self.async_close()
 
     async def _save(self):

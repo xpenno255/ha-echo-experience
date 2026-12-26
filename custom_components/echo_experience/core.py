@@ -1,5 +1,6 @@
 """Pure profile routing and numeric conversions, independent of Home Assistant."""
 from decimal import Decimal, InvalidOperation
+from contextvars import ContextVar
 import math
 import re
 
@@ -390,6 +391,35 @@ def spoken_seconds(words):
         if not number.isdigit() or unit not in UNIT_NAMES.values():return None
         total+=int(number)*next(k for k,v in UNIT_NAMES.items() if v==unit)
     return total
+
+# The part of a request now being carried out, on the shared voice path; None everywhere else.
+SENDING=ContextVar('echo_experience_sending',default=None)
+
+# The agents a room's requests may go to. A listener whose display is down is given its room's controls with either.
+VOICE_AGENTS=('conversation.echo_home','conversation.echo_assistant')
+
+def sending():
+    """Called where something is changed without a Home Assistant service, just before it is."""
+    if (part:=SENDING.get()) is not None:part.sent=True
+
+PART_HOURS=((r'\bthree[ -]quarters? of an hour\b','45 minutes'),(r'\b(?:a )?quarter of an hour\b','15 minutes'),(r'\bhalf an hour\b','30 minutes'),
+            (r'\ban hour and a half\b','90 minutes'),(r'\ban hour and a quarter\b','75 minutes'))
+
+def said_seconds(text):
+    """The one length a request states, or None when it states none, several, or one this cannot be sure of."""
+    text=str(text or '').casefold()
+    for said,plain in PART_HOURS:text=re.sub(said,plain,text)
+    if re.search(r'\b(?:half|quarters?|hundred|couple|few|point)\b|\d[.,:]\d',text):return None
+    words=timer_words(text);lengths=[];i=0
+    while i<len(words)-1:
+        end=i;smaller=None
+        while end<len(words)-1 and words[end].isdigit() and (unit:=next((k for k,v in UNIT_NAMES.items() if v==words[end+1]),None)) and (smaller is None or unit<smaller):
+            end+=2;smaller=unit
+        if end>i:
+            if end<len(words) and words[end].isdigit() and smaller>1 and words[end+1:end+2]!=[UNIT_NAMES[smaller]]:return None  # "one minute thirty"
+            lengths.append(spoken_seconds(words[i:end]));i=end
+        else:i+=1
+    return lengths[0] if len(lengths)==1 and lengths[0] else None
 
 def match_timers(wanted,timers,name,seconds):
     """The timers a spoken name means: all of them when no name was given, else those with that name, else, when

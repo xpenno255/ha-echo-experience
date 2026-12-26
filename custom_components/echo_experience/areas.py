@@ -6,11 +6,16 @@ from homeassistant.core import callback
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 from .core import check_identities, device_ids, identities, satellites, validate_profiles
+from .voice import rooms as room_settings
 
 _LOGGER = logging.getLogger(__name__)
 
 
-def discover(hass, fixed, settings):
+def discover(hass, fixed, settings, owners=None):
+    """owners: {satellite: area} for the rooms set up by hand. A device in such an area that its room does not list is
+    in no room at all."""
+    owners = owners or {}
+    by_hand = set(owners.values())
     devices = dr.async_get(hass)
     entities = er.async_get(hass)
     claimed = {device for p in fixed for device in device_ids(p)}
@@ -41,7 +46,7 @@ def discover(hass, fixed, settings):
             dot = entry.platform == 'esphome' and device.manufacturer == 'hassmic' and device.model == 'echo-dot-5'
             if dot:
                 dot_names[device.name] += 1
-            if entry.device_id not in claimed and (dot or entry.entity_id in extra or entry.entity_id in assigned):
+            if entry.device_id not in claimed and (dot or entry.entity_id in extra or entry.entity_id in assigned or entry.entity_id in owners):
                 dots[device.id].append(entry)
         elif entry.platform == 'sonos':
             sonos[er.async_get_effective_area_id(hass, entry)].append(entry)
@@ -56,6 +61,10 @@ def discover(hass, fixed, settings):
             continue
         satellite = inputs[0]
         area = er.async_get_effective_area_id(hass, satellite) or assigned.get(satellite.entity_id)
+        if satellite.entity_id in owners:
+            area = owners[satellite.entity_id]
+        elif area in by_hand:
+            area = None
         device = devices.async_get(device_id)
         profile = {
             'id': 'dot_' + device_id, 'device_id': device_id, 'satellite': satellite.entity_id,
@@ -137,10 +146,15 @@ def bind_rooms(fixed, found):
 class AreaRouter:
     """Keep voice and speaker assignments current without reloading the integration."""
 
-    def __init__(self, runtime, settings):
+    def __init__(self, runtime, settings, entry=None):
         self.runtime = runtime
+        self.entry = entry
         self.fixed = list(runtime.profiles)
         self.settings = settings
+
+    def found(self):
+        """The profiles as they are without any room set up by hand."""
+        return bind_rooms(self.fixed, discover(self.runtime.hass, self.fixed, self.settings))
 
     @callback
     def refresh(self, event=None):
@@ -149,10 +163,11 @@ class AreaRouter:
                 return
         runtime = self.runtime
         try:
-            found = discover(runtime.hass, self.fixed, self.settings)
+            runtime.rooms = rooms = room_settings.stored(self.entry)
+            found = discover(runtime.hass, self.fixed, self.settings, room_settings.owners(rooms))
             if {p['id'] for p in self.fixed}.intersection(p['id'] for p in found):
                 raise ValueError('A discovered Dot conflicts with a configured profile ID')
-            profiles = bind_rooms(self.fixed, found)
+            profiles = room_settings.lay_over(runtime.hass, bind_rooms(self.fixed, found), rooms)
         except Exception:
             _LOGGER.exception('Room discovery failed, disabling automatic routes')
             profiles = bind_rooms(self.fixed, [])

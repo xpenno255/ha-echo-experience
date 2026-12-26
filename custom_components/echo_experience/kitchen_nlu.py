@@ -1,5 +1,7 @@
 """Room-scoped local handling at Echo Home's existing pre-model hook."""
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 import asyncio
 import logging
 import math
@@ -432,7 +434,35 @@ async def setup_rooms(runtime, entry):
             entry.async_on_unload(pilot.disable)
 
 
+_EVERYWHERE = ContextVar("echo_experience_everywhere", default=False)
+
+
+@contextmanager
+def everywhere():
+    """Within this, every room has every rule on, whatever the older path's switches say."""
+    token = _EVERYWHERE.set(True)
+    try:
+        yield
+    finally:
+        _EVERYWHERE.reset(token)
+
+
+def _switch(name):
+    """One of a room's switches: its stored value, or on for a request that came by the shared path."""
+    def get(self):
+        return _EVERYWHERE.get() or self.__dict__.get(name, False)
+
+    def put(self, value):
+        self.__dict__[name] = value
+
+    return property(get, put)
+
+
 class RoomPilot:
+    enabled = _switch("enabled")
+    household_readings = _switch("household_readings")
+    local_music = _switch("local_music")
+
     def __init__(self, runtime, area="kitchen"):
         self.runtime = runtime
         self.area = area
@@ -937,7 +967,7 @@ class RoomPilot:
             if user and not user.permissions.check_entity(entity, POLICY_READ):
                 raise Defer("permission")
             if not (
-                self.area == "kitchen"
+                (self.area == "kitchen" or _EVERYWHERE.get())
                 and self.household_readings
                 and entity in READINGS
             ) and not async_should_expose(hass, "conversation", entity):

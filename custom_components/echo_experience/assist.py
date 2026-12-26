@@ -5,6 +5,7 @@ import re
 from homeassistant.helpers import area_registry as ar, entity_registry as er
 
 from . import power
+from .core import NUMBER_ONES, NUMBER_TENS
 
 
 @dataclass(frozen=True)
@@ -30,10 +31,19 @@ def area_names(hass):
             yield area.id, name(label)
 
 
+# Speech-to-text writes a level in words ("thirty percent"). Its value comes from the model; here it only has to go.
+LEVEL = re.compile(r' (to|at) ([a-z ]+?)(?: percent)?$')
+
+
+def spoken_level(words):
+    return all(w in NUMBER_ONES or w in NUMBER_TENS or w in ('a', 'hundred', 'half', 'full') for w in words.split())
+
+
 def target_words(text, brightness):
     if brightness is None:
         return power.command(text)
     words = power.normalize(text).removeprefix('alexa ').removeprefix('please ').removesuffix(' please')
+    words = LEVEL.sub(lambda m: f' {m[1]} 0' if spoken_level(m[2]) else m[0], words)
     match = re.fullmatch(r'(?:set|dim|brighten|turn) (.+?)(?: (?:to|at) (?:\d+|zero)(?: percent)?)?', words)
     if not match:
         raise ValueError('Say which lights to dim and the brightness.')

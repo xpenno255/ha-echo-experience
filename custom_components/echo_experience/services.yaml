@@ -54,3 +54,15 @@ dismiss_timer:
 reload:
   name: Reload
   description: Re-read echo_experience.json and rebuild the dashboard and the voice stop route without restarting Core.
+export_rooms:
+  name: Export rooms
+  description: Write every room's settings to echo_experience_rooms.json in the configuration folder, and return them. Rooms that have not been set up are written as they are found and marked; importing the file leaves them that way.
+import_rooms:
+  name: Import rooms
+  description: Replace all rooms that have been set up with these. Everything is checked first; if one room is wrong, nothing changes. Without rooms, each room is set up as it is found now.
+  fields:
+    rooms:
+      name: Rooms
+      description: The list under "rooms" in an exported file.
+      selector:
+        object:
