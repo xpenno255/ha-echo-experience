@@ -1,5 +1,10 @@
 # Changes
 
+## 0.33.1 - Days until a date next year
+
+- "How many days until the 1st of March?" could be answered with the days since the last one, when the date had already gone by this year. The coming date is now given as well, and what is past is called past.
+- Restart Core after installing.
+
 ## 0.33.0 - The language model on its own page
 
 - **Language model page.** Settings > Devices & services > Echo Experience > Set up language model. It holds the server address, key, model, prompt, web search server, action sound and answer settings for Echo Assistant. The form is filled in from the Extended OpenAI agent and Tools for Assist, and the server and model are checked before it is saved. A change counts from the next request, without a reload.

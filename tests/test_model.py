@@ -64,8 +64,17 @@ class DateTest(unittest.TestCase):
     def test_days(self):
         with patch.object(tools.dt_util, "now", return_value=__import__("datetime").datetime(2026, 12, 26, 23, 0)):
             ask = lambda **a: asyncio.run(tools.DayInfo().call(tools.DayInfo.parameters(a)))
-            self.assertEqual(ask(day=4, month=7, year=2027), {"date": "4 July 2027", "day": "Sunday", "days_from_today": 190})
-            self.assertEqual(ask(day="1", month="1", year=None)["days_from_today"], -359)
+            self.assertEqual(ask(day=4, month=7, year=2027), {"date": "4 July 2027", "day": "Sunday", "when": "in 190 days"})
+            # Gone by this year: the coming one is given too, or its distance is read out as days to come.
+            self.assertEqual(ask(day="1", month="3", year=None), {
+                "date": "1 March 2026", "day": "Sunday", "when": "300 days ago",
+                "next_time": {"date": "1 March 2027", "day": "Monday", "when": "in 65 days"}})
+            self.assertEqual(ask(day=1, month=3, year=2026), ask(day=1, month=3))
+            self.assertEqual(ask(day=4, month=7, year=1990)["when"], "13324 days ago")
+            self.assertNotIn("next_time", ask(day=4, month=7, year=1990))
+            self.assertEqual([ask(day=d, month=12)["when"] for d in (25, 26, 27)], ["yesterday", "today", "tomorrow"])
+            self.assertEqual(ask(day=29, month=2)["date"], "29 February 2028")
+            self.assertIn("error", ask(day=29, month=2, year=2027))
             self.assertIn("error", ask(day=30, month=2))
 
 

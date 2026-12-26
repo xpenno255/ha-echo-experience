@@ -123,11 +123,35 @@ class DayInfo:
 
     async def call(self, args):
         today = dt_util.now().date()
+        wanted = args.get("year") or today.year
         try:
-            day = date(args.get("year") or today.year, args["month"], args["day"])
+            day = date(wanted, args["month"], args["day"])
         except ValueError:
-            return {"error": "There is no such date."}
-        return {"date": f"{day.day} {day:%B %Y}", "day": f"{day:%A}", "days_from_today": (day - today).days}
+            # 29 February, asked for without a year
+            day = None if args.get("year") else _next(today, args["month"], args["day"])
+            if day is None:
+                return {"error": "There is no such date."}
+        out = _about(day, today)
+        # A day that has gone by this year is nearly always meant as the coming one.
+        if day.year == today.year and day < today and (coming := _next(today, args["month"], args["day"])):
+            out["next_time"] = _about(coming, today)
+        return out
+
+
+def _about(day, today):
+    days = (day - today).days
+    when = {0: "today", 1: "tomorrow", -1: "yesterday"}.get(days) or (f"in {days} days" if days > 0 else f"{-days} days ago")
+    return {"date": f"{day.day} {day:%B %Y}", "day": f"{day:%A}", "when": when}
+
+
+def _next(today, month, number):
+    for year in range(today.year, today.year + 9):
+        try:
+            if (day := date(year, month, number)) >= today:
+                return day
+        except ValueError:
+            continue
+    return None
 
 
 def general(hass, search_url, search_results):
