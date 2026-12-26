@@ -6,7 +6,7 @@ speak, because Home Assistant starts speaking on it by itself once 60 characters
 """
 
 import asyncio
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 import json
 import logging
 
@@ -42,7 +42,8 @@ FAILED_OPENINGS = ("The action failed.", "That action failed.")
 NUDGE = ("Do not call any more tools. Answer now, in one or two short sentences, from the results "
          "above; if they do not settle it, say what they show.")
 # Tools that only look. Everything else may change the house and is sent once, by the owner.
-READS = {"echo_weather", "echo_convert", "echo_guide", "search_web", "calculate", "convert_units", "date_info", "search_wikipedia"}
+READS = {"echo_weather", "echo_convert", "echo_guide", "search_web", "calculate", "unit_convert", "calendar_day_info",
+         "get_weather_forecast", "search_wikipedia"}
 
 
 class Unreachable(Exception):
@@ -65,6 +66,7 @@ class Settings:
     temperature: float = 0.0
     top_p: float = 1.0
     services: bool = True
+    tools: list = field(default_factory=list)  # tools of our own, beside those of the APIs
 
 
 def settings_from_fork(hass, title="Echo Home"):
@@ -124,10 +126,10 @@ def _strict(schema):
         _strict(schema["items"])
 
 
-def tool_specs(api):
+def tool_specs(tools, serializer=None):
     specs = []
-    for tool in api.tools:
-        schema = convert(tool.parameters, custom_serializer=api.custom_serializer or llm.selector_serializer)
+    for tool in tools:
+        schema = convert(tool.parameters, custom_serializer=serializer or llm.selector_serializer)
         if not isinstance(schema, dict):
             schema = {"type": "object", "properties": {}, "required": []}
         _strict(schema)
@@ -308,7 +310,9 @@ class Brain:
         log.llm_api = api
         rows = exposed(self.hass)
         specs = [SERVICES_TOOL] if settings.services else []
-        specs += tool_specs(api) if api else []
+        specs += tool_specs(settings.tools)
+        specs += tool_specs(api.tools, api.custom_serializer) if api else []
+        own = {t.name: t for t in settings.tools}
         prompt = template.Template(settings.prompt, self.hass).async_render(
             {"ha_name": self.hass.config.location_name, "exposed_entities": rows, "current_device_id": turn.acts,
              "user_input": request, "skills": []}, parse_result=False)
@@ -339,7 +343,7 @@ class Brain:
             message = await ask(tools=True)
             if not message.calls:
                 return reworded(message.text).strip() or _outcome(turn)
-            results = await self._run(agent_id, turn, log, context, specs, names, message)
+            results = await self._run(agent_id, turn, log, context, specs, names, own, message)
             said = [answers.sentence(*r) for r in results]
             if all(s is not None for s in said):
                 return answers.joined(said)
@@ -387,7 +391,7 @@ class Brain:
             task.cancel()
         return turn.spoken.strip()
 
-    async def _run(self, agent_id, turn, log, context, specs, names, message):
+    async def _run(self, agent_id, turn, log, context, specs, names, own, message):
         calls = []
         for number, (key, name, args) in enumerate(message.calls):
             known = find(specs, name)
@@ -405,18 +409,20 @@ class Brain:
             if find(specs, name) is None:
                 data, failed = {"error": "There is no such tool."}, True
             else:
-                data, failed = await self._one(turn, log, context, names, call)
+                data, failed = await self._one(turn, log, context, names, own, call)
             log.async_add_assistant_content_without_tools(conversation.ToolResultContent(
                 agent_id=agent_id, tool_call_id=call.id, tool_name=name, result=llm.ToolResult(data=data, error=failed)))
             out.append((name, call.tool_args, data, failed))
         return out
 
-    async def _one(self, turn, log, context, names, call):
+    async def _one(self, turn, log, context, names, own, call):
         name = call.tool_name
 
         async def work():
             if name == "execute_services":
                 return await run_services(self.hass, call.tool_args, names, context.context)
+            if name in own:
+                return await own[name].call(own[name].parameters(dict(call.tool_args)))
             result = await log.llm_api.async_call_tool(call)
             return result
 

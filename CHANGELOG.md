@@ -1,5 +1,23 @@
 # Changes
 
+## 0.33.0 - The language model on its own page
+
+- **Language model page.** Settings > Devices & services > Echo Experience > Set up language model. It holds the server address, key, model, prompt, web search server, action sound and answer settings for Echo Assistant. The form is filled in from the Extended OpenAI agent and Tools for Assist, and the server and model are checked before it is saved. A change counts from the next request, without a reload.
+- Nothing changes until the page is saved: without it Echo Assistant uses the Extended OpenAI agent's settings, as before. Removing the page goes back to that.
+- With the page, web search, sums, dates and unit conversion are part of Echo Experience, and so are the correction of misheard music names and the action sound. Echo Assistant then no longer needs the Extended OpenAI agent or Tools for Assist. Other pipelines and automations that use them still do.
+- Web search needs a SearXNG server that gives JSON. A search is given four seconds and its results are kept for two hours.
+- Conversions also know stone, decilitres, teaspoons, tablespoons, quarts, gallons and speeds, and amounts such as "1 1/2". Spoons, quarts and gallons are British unless the American ones are asked for.
+- "What's the weather in Paris?" is looked up on the web. It was answered with the forecast for the home. "Is it windy outside?" is answered from the forecast; about half the time it was searched for.
+- Restart Core after installing.
+
+## 0.32.0 - "Reset the lights"
+
+- "Reset the lights", "put the lights back to normal", "restore the kitchen lights" and the like give a room the scene it should have at this moment, after a brightness or a mode was asked for. A lighting hold or "lights off" ends with it. The answer is "Lights back to normal."
+- In the Kitchen this is the scheduled mode, also after another one was chosen. In the Bedroom reading mode ends. In the Living Room a TV or film mode stays, so its own scene comes back.
+- For the room the request is made in, the lights stay on even when its occupancy sensor sees nobody. Another room that is named follows its sensor: empty, its lights go off.
+- With Echo Assistant, an action the language model carried out is confirmed with the action sound again. Since 0.31.0 "OK." was spoken for those; what is handled without the model kept the sound.
+- Restart Core after installing.
+
 ## 0.31.0 - One voice assistant for every room, and a page for each room
 
 - **Echo Assistant** (`conversation.echo_assistant`) is a new conversation agent that handles a request the same way in every room: the same rules in the same order, then the language model, then the same wording. Nothing uses it until an Assist pipeline does. Echo Relay and the Extended OpenAI agent stay as they were, so going back is choosing the old pipeline again.

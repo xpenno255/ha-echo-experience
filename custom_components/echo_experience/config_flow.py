@@ -3,6 +3,7 @@ from homeassistant.config_entries import ConfigFlow, OptionsFlow
 from homeassistant.core import callback
 from homeassistant.helpers.selector import AreaSelector, AreaSelectorConfig, SelectSelector, SelectSelectorConfig, SelectSelectorMode
 import voluptuous as vol
+from .voice.model import MODEL, ModelFlow
 from .voice.rooms import ROOM
 from .voice.setup import RoomFlow
 from .core import room_config, MUSIC_STYLES, MUSIC_STYLES_OPTION, RUNTIMES, VOICE_OUTPUTS, music_style, stored_music_styles
@@ -29,7 +30,7 @@ class EchoExperienceFlow(ConfigFlow, domain='echo_experience'):
     @classmethod
     @callback
     def async_get_supported_subentry_types(cls, config_entry):
-        return {ROOM:RoomFlow}
+        return {ROOM:RoomFlow,MODEL:ModelFlow}
 
     @staticmethod
     @callback

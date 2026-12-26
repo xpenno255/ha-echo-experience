@@ -1397,24 +1397,16 @@ class RoomTests(ListBase):
         self.r.assist_power.side_effect = TimeoutError
         self.assertIn("couldn't confirm", await self.say(on))
 
-    async def test_only_a_bare_ok_becomes_the_brief_mode_sound(self):
-        class Acknowledgement(str):
-            pass
+    async def test_only_a_bare_ok_becomes_the_action_sound(self):
+        from custom_components.echo_experience.brief import Acknowledgement
 
-        fork = {"custom_components.extended_openai_conversation.brief": NS(Acknowledgement=Acknowledgement)}
-        with patch.dict("sys.modules", fork):
-            answer = await self.say("Alexa, turn on bedroom lights.")
-            self.assertEqual((answer, type(answer)), ("OK.", Acknowledgement))
-            self.assertIs(type(await self.say("Turn off the bedroom lights", "study")), str)  # "... already off."
-            self.assertIs(type(await self.say("Which room am I in?")), str)
-            self.assertIsNone(await self.say("Why is the sky blue?"))
-            self.r.assist_power.side_effect = TimeoutError
-            self.assertIs(type(await self.say("Turn on the lights")), str)
-            self.r.assist_power.side_effect = None
-        # No fork, or one from before Brief Mode: spoken as before.
-        for other in ({}, {next(iter(fork)): NS()}):
-            with patch.dict("sys.modules", other):
-                self.assertIs(type(await self.say("Turn on the lights")), str)
+        answer = await self.say("Alexa, turn on bedroom lights.")
+        self.assertEqual((answer, type(answer)), ("OK.", Acknowledgement))
+        self.assertIs(type(await self.say("Turn off the bedroom lights", "study")), str)  # "... already off."
+        self.assertIs(type(await self.say("Which room am I in?")), str)
+        self.assertIsNone(await self.say("Why is the sky blue?"))
+        self.r.assist_power.side_effect = TimeoutError
+        self.assertIs(type(await self.say("Turn on the lights")), str)
 
     async def test_misheard_wake_word_in_a_room_that_answers_for_itself(self):
         # 23 December 2026: "Alex, turn on bedroom lights." ended in "The action failed."

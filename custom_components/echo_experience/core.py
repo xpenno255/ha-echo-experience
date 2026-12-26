@@ -305,6 +305,10 @@ UNITS = {
  'uk fl oz':('volume','28.4130625'), 'us fl oz':('volume','29.5735295625'),
  'mm':('length','0.001'), 'cm':('length','0.01'), 'm':('length','1'),
  'km':('length','1000'), 'in':('length','0.0254'), 'ft':('length','0.3048'), 'yd':('length','0.9144'), 'mi':('length','1609.344'),
+ 'st':('mass','6350.29318'), 'dl':('volume','100'), 'tsp':('volume','5'), 'tbsp':('volume','15'),
+ 'us tsp':('volume','4.92892159375'), 'us tbsp':('volume','14.78676478125'),
+ 'uk quart':('volume','1136.5225'), 'us quart':('volume','946.352946'), 'uk gallon':('volume','4546.09'), 'us gallon':('volume','3785.411784'),
+ 'mph':('speed','1.609344'), 'km/h':('speed','1'), 'm/s':('speed','3.6'), 'knots':('speed','1.852'),
  'c':('temperature','1'),'f':('temperature','1'),'k':('temperature','1'),
 }
 ALIASES={'grams':'g','gram':'g','kilograms':'kg','kilogram':'kg','milligrams':'mg','milligram':'mg','ounces':'oz','ounce':'oz','pounds':'lb','pound':'lb',
@@ -315,16 +319,28 @@ ALIASES={'grams':'g','gram':'g','kilograms':'kg','kilogram':'kg','milligrams':'m
  'millimetre':'mm','millimeter':'mm','millimeters':'mm','centimetre':'cm','centimeter':'cm','centimeters':'cm',
  'metre':'m','meter':'m','kilometre':'km','kilometer':'km','kilometers':'km','yard':'yd','mile':'mi',
  'uk fluid ounce':'uk fl oz','uk fluid ounces':'uk fl oz','imperial fluid ounce':'uk fl oz','imperial fluid ounces':'uk fl oz',
+ 'stone':'st','stones':'st','decilitre':'dl','decilitres':'dl','deciliter':'dl','deciliters':'dl','teaspoon':'tsp','teaspoons':'tsp','tablespoon':'tbsp','tablespoons':'tbsp',
+ 'uk quarts':'uk quart','us quarts':'us quart','uk gallons':'uk gallon','us gallons':'us gallon','imperial gallon':'uk gallon','imperial gallons':'uk gallon',
+ 'miles per hour':'mph','mile per hour':'mph','kph':'km/h','kmh':'km/h','kilometres per hour':'km/h','kilometers per hour':'km/h','kilometre per hour':'km/h','kilometer per hour':'km/h',
+ 'metres per second':'m/s','meters per second':'m/s','knot':'knots',
  'us fluid ounce':'us fl oz','us fluid ounces':'us fl oz','uk cup':'metric cup','uk cups':'metric cup'}
 # A cup, pint or fluid ounce with no standard is taken as the household's (UK) one, and the result says so. The Echo
 # cannot ask which was meant: the user would have to wake it again, which starts a new conversation.
 ASSUMED={'cup':'metric cup','cups':'metric cup','pint':'uk pint','pints':'uk pint',
- 'fl oz':'uk fl oz','fluid ounce':'uk fl oz','fluid ounces':'uk fl oz'}
+ 'fl oz':'uk fl oz','fluid ounce':'uk fl oz','fluid ounces':'uk fl oz',
+ 'quart':'uk quart','quarts':'uk quart','gallon':'uk gallon','gallons':'uk gallon'}
 # The small model drops "US" from "1 US cup" and sends a plain cup, so the user's own words decide: "US" in capitals
 # (speech-to-text writes the pronoun "us" in lower case) or "American" picks the US measure.
 US_SAID=re.compile(r'\b(?:US|USA)\b|\bU\.S\.')
 AMERICAN=re.compile(r'\bamerican\b',re.I)
-US_MEASURE={'metric cup':'us cup','uk pint':'us pint','uk fl oz':'us fl oz'}
+US_MEASURE={'metric cup':'us cup','uk pint':'us pint','uk fl oz':'us fl oz','uk quart':'us quart','uk gallon':'us gallon'}
+US_SPOONS={'tsp':'us tsp','tbsp':'us tbsp'}
+
+def part_number(text):
+    """'3/4' and '1 1/2' as the numbers they are; anything else as it was given."""
+    if match:=re.fullmatch(r'\s*"?(?:(\d+)\s+)?(\d+)\s*/\s*([1-9]\d*)"?\s*',text):
+        return int(match[1] or 0)+int(match[2])/int(match[3])
+    return text.strip(' "')
 
 def convert(value, from_unit, to_unit, said=''):
     """said: the user's own request, when known, so "US"/"American" there applies to a plain cup, pint or fl oz."""
@@ -334,9 +350,11 @@ def convert(value, from_unit, to_unit, said=''):
     assumed=[plain(u) for u in (from_unit,to_unit) if plain(u)]
     a=plain(from_unit) or ALIASES.get(normalize(from_unit),normalize(from_unit))
     b=plain(to_unit) or ALIASES.get(normalize(to_unit),normalize(to_unit))
+    # A spoon is 5 or 15 ml here. The American one is so near that it is only used when asked for, and never remarked on.
+    if us:a,b=US_SPOONS.get(a,a),US_SPOONS.get(b,b)
     if a not in UNITS or b not in UNITS:
         missing=', '.join(u for u in (from_unit,to_unit) if ALIASES.get(normalize(u),normalize(u)) not in UNITS)
-        raise ValueError(f'Unsupported or ambiguous unit: {missing}. Supported categories are length/distance, mass, volume and temperature. Cups, pints and fluid ounces need a UK, US or metric standard.')
+        raise ValueError(f'Unsupported or ambiguous unit: {missing}. Supported categories are length/distance, mass, volume, speed and temperature. Cups, pints and fluid ounces need a UK, US or metric standard.')
     if UNITS[a][0]!=UNITS[b][0]:raise ValueError('These units measure different quantities. Volume to mass needs the ingredient and its density.')
     try: v=Decimal(str(value))
     except InvalidOperation as e:raise ValueError('A finite number is required') from e

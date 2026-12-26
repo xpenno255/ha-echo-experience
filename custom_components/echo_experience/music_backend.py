@@ -5,6 +5,8 @@ import logging
 import time
 from contextlib import nullcontext
 
+from .voice import model
+
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -53,13 +55,15 @@ class MusicBackend:
             return []
 
     async def advise(self, payload):
-        if not self.agent_id:
+        if not self.agent_id and model.page(self.hass) is None:
             return ''
         with self.timing.stage('advisor') if self.timing else nullcontext():
             return await self._advise(payload)
 
     async def _advise(self, payload):
         try:
+            if model.page(self.hass) is not None:
+                return await model.advise(self.hass, payload)
             result = await self.hass.services.async_call('conversation', 'process', {
                 'agent_id': self.agent_id, 'text': json.dumps(payload, ensure_ascii=False),
                 'language': 'en',

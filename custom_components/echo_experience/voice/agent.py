@@ -8,8 +8,9 @@ from homeassistant.const import EVENT_CALL_SERVICE, MATCH_ALL
 from homeassistant.helpers import intent
 from homeassistant.helpers.network import get_url
 
+from .. import brief
 from ..core import match_identity
-from . import llm, rules
+from . import llm, model, rules
 from .reply import Replies, display_of
 from .rooms import AUTO, HEARD
 from .trace import Trace
@@ -103,10 +104,12 @@ class EchoAssistant(conversation.ConversationEntity):
             turn.mark("rules")
             if speech is None:
                 turn.route = "model"
-                settings = llm.settings_from_fork(self.hass)
+                settings = model.settings(self.hass)
                 request = rules.as_request(turn, user_input, turn.text)
                 speech = NO_MODEL if settings is None else await self.brain.answer(
                     self.entity_id, turn, request, chat_log, settings, stream=turn.reply is None)
+                # "OK." is played as the action sound, as it is for what the rules carry out.
+                speech = brief.reply(speech)
                 turn.mark("model")
             spoken_by = "listener" if speech else "nobody"
             result = self._result(user_input, chat_log, speech, add=True)

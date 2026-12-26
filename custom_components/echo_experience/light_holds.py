@@ -33,6 +33,28 @@ ALIASES = {
 }
 
 
+# "Set the lights to normal" is not one: a room can have a mode of that name. "Turn the lights back" may have lost its "on".
+NORMAL = r"(?:to )?(?:the |their )?(?:(?:current|usual) )?(?:normal|default|usual|automatic|auto)(?: (?:scene|setting|settings|level|brightness|lights?))?"
+RESET = (
+    r"(?:reset|restore) {lights}(?: (?:back )?" + NORMAL + r")?",
+    r"revert {lights}(?: back)?(?: " + NORMAL + r")?",
+    r"(?:set|put|turn|switch|change|bring|take|return|get|go) {lights} back " + NORMAL,
+    r"(?:set|put|turn|switch|change|return) {lights} to (?:the |their )?(?:current |usual )?(?:default|automatic|auto)(?: (?:scene|setting|settings|level|brightness))?",
+    r"(?:put|set|bring|change) {lights} back",
+    r"{lights} back " + NORMAL,
+)
+
+
+def reset_room(words, names):
+    """What follows "reset": the room that was named, "" for the one the request came from, None for another request."""
+    lights = rf"(?:the )?(?:(?P<room>{names}) )?lights?(?: (?:override|hold))?(?: in (?:here|this room|(?:the )?(?P<where>{names})))?"
+    for form in RESET:
+        # Not str.format: the forms are patterns.
+        if match := re.fullmatch(form.replace("{lights}", lights), words):
+            return None if match["room"] and match["where"] else match["room"] or match["where"] or ""
+    return None
+
+
 def duration(text):
     if re.search(r"[-+]\s*\d", text):
         raise ValueError("Use a positive duration.")
@@ -112,6 +134,11 @@ def parse(text, local, rooms, now):
     targets = {key.replace("_", " "): key for key in rooms}
     targets.update(ALIASES)
     names = "|".join(map(re.escape, sorted(targets, key=len, reverse=True)))
+    if (named := reset_room(words, names)) is not None:
+        room = targets[named] if named else local
+        if room not in rooms:
+            raise ValueError("Name a room with automatic lights.")
+        return room, "reset", None
     match = re.match(
         r"^(keep|leave|hold|turn|switch|put|extend|cancel|clear|resume|how long (?:are|will)|how much time is left on|when (?:do|will)) ",
         words,
@@ -236,12 +263,12 @@ class LightHolds:
             },
         )
 
-    async def call(self, entity, service, context=None, **kwargs):
+    async def call(self, entity, service, context=None, *, blocking=True, **kwargs):
         await self.hass.services.async_call(
             entity.split(".")[0],
             service,
             dict(entity_id=entity, **kwargs),
-            blocking=True,
+            blocking=blocking,
             context=context,
         )
 
@@ -282,7 +309,9 @@ class LightHolds:
             room, item["until"] - time.time() if item and item["until"] else None
         )
 
-    async def resume(self, room, context):
+    async def resume(self, room, context, *, here=False):
+        """Hand the room back to its automation. here: somebody in it asked, whatever its occupancy sensor says, so it
+        gets its scene as it does for "turn on the lights" and is not found empty and switched off."""
         cfg = self.rooms[room]
         if self.state(cfg["automation"]) != "on" or self.state(
             cfg["occupancy"]
@@ -307,7 +336,10 @@ class LightHolds:
                 "trigger",
                 context,
                 skip_condition=False,
-                variables={"echo_resume": True},
+                # Asked for in the room, an automation can go on into its vacancy delay: not waited for.
+                blocking=not here,
+                variables={"echo_resume": True}
+                | ({"echo_lights": {"entity_id": cfg["light"], "action": "on"}} if here else {}),
             )
         except Exception:
             await self.save(room, previous)
@@ -382,10 +414,11 @@ class LightHolds:
         mins = math.ceil(remaining / 60)
         return f"{name} lights are staying {mode} until {stamp}, {mins} minute{'s' if mins != 1 else ''} remaining."
 
-    async def run(self, room, op, end, context):
+    async def run(self, room, op, end, context, *, here=False):
         if room not in self.rooms or op not in (
             "status",
             "auto",
+            "reset",
             "on",
             "off",
             "extend",
@@ -411,6 +444,10 @@ class LightHolds:
             if op == "auto":
                 await self.resume(room, context)
                 return self.describe(room)
+            if op == "reset":
+                await self.resume(room, context, here=here)
+                name = "Lights" if here else f"{room.replace('_', ' ').capitalize()} lights"
+                return f"{name} back to normal."
             if op == "power_on":
                 await self.resume(room, context)
                 await self.call(cfg["light"], "turn_on", context)
@@ -514,7 +551,7 @@ class LightHolds:
                 ):
                     return None
                 runtime.voice_area(p, origin, require_area=False)
-                return await self.run(*parsed, user_input.context)
+                return await self.run(*parsed, user_input.context, here=room == p.get("area_id"))
         except ValueError as err:
             return str(err)
         except Exception:

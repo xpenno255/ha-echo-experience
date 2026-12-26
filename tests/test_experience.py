@@ -15,7 +15,7 @@ import unittest
 ROOT=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location('custom_components.echo_experience',ROOT/'custom_components/echo_experience/__init__.py',submodule_search_locations=[str(ROOT/'custom_components/echo_experience')])
 module=importlib.util.module_from_spec(spec);sys.modules[spec.name]=module;spec.loader.exec_module(module)
-from custom_components.echo_experience.core import convert,route_profile,validate_profiles,normalize_timer_name,apply_profile_options,MUSIC_STYLES,DEFAULT_MUSIC_STYLE
+from custom_components.echo_experience.core import convert, part_number,route_profile,validate_profiles,normalize_timer_name,apply_profile_options,MUSIC_STYLES,DEFAULT_MUSIC_STYLE
 from custom_components.echo_experience import Experience, TIMER_DATA
 
 def profiles():
@@ -45,6 +45,15 @@ class CoreTest(unittest.TestCase):
   p=profiles();p[1]['device_id']=p[0]['device_id']
   with self.assertRaises(ValueError):validate_profiles({'devices':p})
  def test_conversions(self):
+  self.assertAlmostEqual(convert(70,'kilograms','stone')['result'],11.0231,places=4)
+  self.assertEqual(convert(2,'tablespoons','ml')['result'],30)
+  self.assertNotIn('note',convert(2,'tablespoons','ml'))
+  self.assertAlmostEqual(convert(1,'tablespoon','ml',said='an American tablespoon in ml')['result'],14.7868,places=4)
+  self.assertAlmostEqual(convert(1,'gallon','litres')['result'],4.54609)
+  self.assertIn('uk gallon',convert(1,'gallon','litres')['note'])
+  self.assertAlmostEqual(convert(1,'gallon','litres',said='How many litres in a US gallon')['result'],3.785411784)
+  self.assertAlmostEqual(convert(60,'miles per hour','kph')['result'],96.56064)
+  self.assertEqual([part_number(x) for x in ('3/4','1 1/2','"70"','2.5','x/2')],[.75,1.5,'70','2.5','x/2'])
   self.assertAlmostEqual(convert(350,'fahrenheit','celsius')['result'],176.6666667,places=5)
   self.assertEqual(convert(.5,'l','ml')['result'],500)
   self.assertAlmostEqual(convert(250,'g','oz')['result'],8.81849,places=4)

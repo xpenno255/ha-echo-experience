@@ -24,7 +24,7 @@ from .music_fallback import resolve_with_fallback
 from .music_backend import MusicBackend
 from .albums import album_args, resolve_latest
 from .ducking import DuckingManager
-from .core import validate_profiles, route_profile, convert, VIEWS, normalize_timer_name, match_timers, timer_words, spoken_seconds, apply_profile_options, identity, identities, match_identity, satellites, device_ids, runtime_overrides, input_satellites, volume_level, forecast_brief, DEFAULT_VOLUME_MAX, VOICE_AGENTS
+from .core import validate_profiles, route_profile, convert, VIEWS, normalize_timer_name, match_timers, timer_words, spoken_seconds, apply_profile_options, identity, identities, match_identity, satellites, device_ids, runtime_overrides, input_satellites, volume_level, forecast_brief, DEFAULT_VOLUME_MAX, VOICE_AGENTS, part_number
 from . import frontend, dashboard, native
 from .stop_route import StopRoute, PLAYING
 from .screen_hold import ScreenHold
@@ -36,7 +36,8 @@ from .handoff import WakeHandoff
 from .areas import AreaRouter
 from .core import room_config, lighting_rules
 from .voice.setup import room_services
-from . import assist, early, lighting, power
+from .voice import model
+from . import assist, brief, early, lighting, power
 from .light_holds import LightHolds
 from .kitchen_nlu import RoomPilot, setup_rooms
 from .kitchen_telemetry import music_timing
@@ -102,6 +103,7 @@ async def async_setup_entry(hass, entry):
     runtime.saved_options=dict(entry.options)
     entry.async_on_unload(entry.add_update_listener(async_options_updated))
     room_services(hass,entry,runtime)
+    brief.install()
     async def reload(call):await hass.config_entries.async_reload(entry.entry_id)
     async_register_admin_service(hass,DOMAIN,'reload',reload)
     entry.async_on_unload(lambda:hass.services.async_remove(DOMAIN,'reload'))
@@ -717,7 +719,7 @@ class Experience:
                         resolution=await resolve_playlist(search,query)
                     elif recent:
                         resolution=await resolve_latest(search,backend,args['artist'],dt_util.now().date())
-                    elif p.get('music_resolver_agent'):
+                    elif p.get('music_resolver_agent') or model.page(self.hass) is not None:
                         resolution=await resolve_with_fallback(search,backend.catalog,backend.advise,query,kind,args.get('artist',''),args.get('album',''),args.get('version',''))
                     else:
                         resolution=await resolve_music(search,query,kind,args.get('artist',''),args.get('album',''),args.get('version',''))
@@ -1149,6 +1151,8 @@ class ActionTool(llm.Tool):
                 value=args.get(key)
                 if isinstance(value,str) and re.fullmatch(pattern,value):
                     args[key]=value[1:-1]
+        if self.name=='echo_convert' and isinstance(args,dict) and isinstance(args.get('value'),str):
+            args['value']=part_number(args['value'])
         try:args=self.parameters(args)
         except vol.Invalid as err:
             # Field names only: the values are the household's words.
@@ -1197,8 +1201,8 @@ class ExperienceAPI(llm.API):
             tools.extend([
                 ActionTool(self.runtime,p,'echo_timer','Manage native voice timers on THIS Echo only. Start a named timer with a duration in seconds; status lists running timers with remaining seconds plus any ringing (finished) alarms. Pause, resume or cancel a timer using its name (omit only if exactly one exists). add puts more time on a running timer: seconds is the amount to add (60 when the user gives no amount) and name is only for a timer the user named, never the amount; never start a new timer for "add 30 seconds". A finished timer whose alarm is sounding is no longer running: "stop", "stop the timer", "dismiss" or "cancel" while it rings means dismiss. cancel silences a ringing alarm first and otherwise cancels the running timer; dismiss only silences alarms. Never create or guess timer.* entities.',{vol.Required('operation'):vol.In(['start','status','pause','resume','cancel','dismiss','add']),vol.Optional('name'):str,vol.Optional('seconds'):vol.All(vol.Coerce(int),vol.Range(min=1,max=86400))},aliases=TIMER_ARGUMENT_ALIASES,value_aliases={'operation':TIMER_OPERATION_ALIASES}),
                 ActionTool(self.runtime,p,'echo_alarm','Alarms at a time of day on THIS Echo ("set an alarm for 7 AM", "wake me at 6:30 tomorrow"). set needs time, and day if one was said. list says which alarms are set. cancel removes one, by its time if several are set, or all of them. An alarm rings once. For a length of time ("in 20 minutes") use echo_timer. Answer with the message in the result.',{vol.Required('operation'):vol.In(['set','list','cancel']),vol.Optional('time',description='24 hour clock, HH:MM'):str,vol.Optional('day',description='today, tomorrow, a weekday, or YYYY-MM-DD. Leave out if none was said.'):str},aliases={'action':'operation','command':'operation','op':'operation','date':'day'},value_aliases={'operation':{'start':'set','create':'set','add':'set','status':'list','stop':'cancel','delete':'cancel','remove':'cancel','dismiss':'cancel'}}),
-                ActionTool(self.runtime,p,'echo_weather','Get the local forecast and display it on THIS Echo. Use for weather and rain questions. Choose today, tomorrow, next_hours (12 hours), or week.',{vol.Optional('period',default='today'):vol.In(['today','tomorrow','next_hours','week'])}),
-                ActionTool(self.runtime,p,'echo_convert','Calculate a unit conversion exactly and display the result. Arguments: value (the number to convert), from_unit and to_unit. Use for temperatures, weights, volumes and length/distance (millimetres, centimetres, metres, kilometres, inches, feet, yards, miles). Both singular and plural unit names are accepted. Plain cups, pints and fluid ounces are taken as metric cup, UK pint and UK fl oz unless a standard is stated; the note in the result says which, so say it. Never assume ingredient density.',{vol.Required('value'):vol.Coerce(float),vol.Required('from_unit'):str,vol.Required('to_unit'):str},aliases={'amount':'value'}),
+                ActionTool(self.runtime,p,'echo_weather','Get the forecast for THIS home and display it on THIS Echo. Use for weather, wind and rain questions, also about outside, that name no other place: it knows no other town, city or country, so for one of those use search_web and never give this forecast as the answer. Choose today, tomorrow, next_hours (12 hours), or week.',{vol.Optional('period',default='today'):vol.In(['today','tomorrow','next_hours','week'])}),
+                ActionTool(self.runtime,p,'echo_convert','Calculate a unit conversion exactly and display the result. Arguments: value (the number to convert), from_unit and to_unit. Use for temperatures, weights (including stone), volumes (including teaspoons, tablespoons and gallons), speeds (mph, km/h) and length/distance (millimetres, centimetres, metres, kilometres, inches, feet, yards, miles). Both singular and plural unit names are accepted. Plain cups, pints, fluid ounces, quarts and gallons are taken as metric cup, UK pint, UK fl oz, UK quart and UK gallon unless a standard is stated; the note in the result says which, so say it. Never assume ingredient density.',{vol.Required('value'):vol.Coerce(float),vol.Required('from_unit'):str,vol.Required('to_unit'):str},aliases={'amount':'value'}),
                 ActionTool(self.runtime,p,'echo_music','Play music/radio or control playback on this Echo. Default is its selected music speaker. Optional speaker must be one of: '+speakers+'. Always set media_type for play/search: track for a song, album for an album, artist only when query is the band/artist name. The artist field is a separate filter; naming a performer does not make a song an artist request. Put only the title in query and the performer in artist. For album requests use query for the album title and omit the album field; album is only a filter for a track. Only set version if the user explicitly requests one. Standard studio releases are preferred automatically; do not ask about remasters or editions before calling this tool. Search resolves a title without playing. Play resolves tracks/artists/albums/playlists before queuing. For "shuffle my X playlist" use action play, media_type playlist, query X, shuffle true. "Play songs by X", "play some X", "play music by X" and "shuffle songs by X" are artist requests: media_type artist, query X. Every play sets shuffle: artists shuffle by default, songs/albums/playlists play in order; pass shuffle true or false only when the user says so (e.g. "shuffle the album Y" is play, album, shuffle true). For "shuffle this", "shuffle on" or "stop shuffling" use action shuffle with shuffle true/false and no query. This controls the current queue. Report shuffle only from the returned shuffle field. Pause/resume/next/previous/stop/shuffle act on whatever is currently playing on this Echo speaker, including music started from the Sonos app. If status is needs_clarification or not_found, ask a short question using the result; nothing has played. Never guess a URI. For louder or quieter with no number said ("turn it up", "turn the music down", "louder", "a bit quieter") use action volume_up or volume_down with no volume: each call moves one step; for "a lot louder" or "much quieter" pass steps 3. Use action volume, 0–100, only when the user says a number; the number is a percentage as said ("volume 5" is 5). "Full volume" or "max" is volume 100 and "right down" is volume 0; the integration limits the level and the result says what was set. "Mute" means pause and "unmute" means resume.',{vol.Required('action'):vol.In(['play','search','pause','resume','next','previous','stop','volume','volume_up','volume_down','shuffle']),vol.Optional('shuffle'):bool,vol.Optional('query'):str,vol.Optional('media_type'):vol.In(['track','artist','album','playlist','radio','podcast']),vol.Optional('artist'):str,vol.Optional('album'):str,vol.Optional('version'):str,vol.Optional('speaker'):str,vol.Optional('volume'):vol.All(vol.Coerce(float),vol.Range(min=0,max=100)),vol.Optional('steps'):vol.All(vol.Coerce(int),vol.Range(min=1,max=3))},value_aliases={'action':{'skip':'next'}}),
             ])
             if not p['music_player']:

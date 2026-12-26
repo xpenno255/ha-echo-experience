@@ -75,6 +75,14 @@
       "options": {
         "auto": "The display if there is one, else the device that heard you"
       }
+    },
+    "action_sound": {
+      "options": {
+        "off": "No sound, say \"OK.\"",
+        "quiet": "Quiet",
+        "normal": "Normal",
+        "loud": "Loud"
+      }
     }
   },
   "issues": {
@@ -191,6 +199,80 @@
       },
       "abort": {
         "not_loaded": "Echo Experience must be running, with area_routing in echo_experience.json.",
+        "reconfigure_successful": "Saved. It works from the next request; nothing was restarted."
+      }
+    },
+    "model": {
+      "initiate_flow": {
+        "user": "Set up language model",
+        "reconfigure": "Change language model"
+      },
+      "entry_type": "Language model",
+      "step": {
+        "user": {
+          "title": "Language model",
+          "description": "Used by Echo Assistant in every room, and to work out which music was meant. It starts with what the Extended OpenAI agent and Tools for Assist are set to now. From when you save it, Echo Assistant no longer uses those two; remove this page to go back.",
+          "data": {
+            "url": "Server address",
+            "key": "API key",
+            "model": "Model",
+            "prompt": "Prompt",
+            "search_url": "Web search address",
+            "search_results": "Search results",
+            "action_sound": "Sound for a finished action",
+            "temperature": "Temperature",
+            "max_tokens": "Longest answer (tokens)",
+            "extra": "Extra request settings"
+          },
+          "data_description": {
+            "url": "An OpenAI-compatible server, for example http://192.168.1.10:8000/v1.",
+            "key": "Leave empty for a server without one.",
+            "model": "The name the server gives it.",
+            "prompt": "What the assistant is told with every request. A template.",
+            "search_url": "A SearXNG server that can answer in JSON. Leave empty to go without web search.",
+            "search_results": "How many results the model reads.",
+            "action_sound": "Played in place of \"OK.\".",
+            "temperature": "0 gives the same answer to the same request.",
+            "extra": "As JSON, sent with every request. Leave empty unless your server needs it."
+          }
+        },
+        "reconfigure": {
+          "title": "Language model",
+          "description": "A change counts from the next request.",
+          "data": {
+            "url": "Server address",
+            "key": "API key",
+            "model": "Model",
+            "prompt": "Prompt",
+            "search_url": "Web search address",
+            "search_results": "Search results",
+            "action_sound": "Sound for a finished action",
+            "temperature": "Temperature",
+            "max_tokens": "Longest answer (tokens)",
+            "extra": "Extra request settings"
+          },
+          "data_description": {
+            "url": "An OpenAI-compatible server, for example http://192.168.1.10:8000/v1.",
+            "key": "Leave empty for a server without one.",
+            "model": "The name the server gives it.",
+            "prompt": "What the assistant is told with every request. A template.",
+            "search_url": "A SearXNG server that can answer in JSON. Leave empty to go without web search.",
+            "search_results": "How many results the model reads.",
+            "action_sound": "Played in place of \"OK.\".",
+            "temperature": "0 gives the same answer to the same request.",
+            "extra": "As JSON, sent with every request. Leave empty unless your server needs it."
+          }
+        }
+      },
+      "error": {
+        "bad_extra": "This is not a JSON object.",
+        "bad_url": "Start with http:// or https://.",
+        "no_server": "No answer from this server.",
+        "bad_key": "The server refused this key.",
+        "no_model": "The server does not have this model."
+      },
+      "abort": {
+        "already_set_up": "There is a language model already. Change that one.",
         "reconfigure_successful": "Saved. It works from the next request; nothing was restarted."
       }
     }
