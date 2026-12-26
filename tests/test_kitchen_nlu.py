@@ -1160,6 +1160,68 @@ class RoomTests(ListBase):
             NS(text=text, device_id="esp-" + room, context=NS(user_id=user))
         )
 
+    def with_music(self, state="playing", **result):
+        for a in ("bedroom", "living_room", "studio", "study"):
+            self.dots[a]["music_player"] = "media_player." + a
+        self.r.music_playing = Mock(return_value=state == "playing")
+        done = dict(status="completed", direction="up", playing=state == "playing", capped=False)
+        self.r.step_volume = AsyncMock(return_value={**done, **result})
+        self.r.set_volume = AsyncMock(return_value={**done, "volume": 40, **result})
+        self.r.ducking = NS(turn_over=Mock())
+
+    async def test_every_room_changes_its_own_volume_without_the_model(self):
+        self.with_music()
+        for room in ("bedroom", "living_room", "studio", "study"):
+            for text, direction in (
+                ("Alexa, turn up the volume.", 1),
+                ("Alexa, turn it down.", -1),
+                ("Volume down.", -1),
+            ):
+                with self.subTest(room=room, text=text):
+                    self.r.step_volume.reset_mock()
+                    answer = await self.say(text, room)
+                    self.assertEqual(answer, "")
+                    self.assertTrue(answer, "a false answer would send it to the model as well")
+                    profile = self.r.step_volume.await_args.args[0]
+                    self.assertEqual(
+                        (profile["area_id"], self.r.step_volume.await_args.args[1]),
+                        (room, direction),
+                    )
+                    self.r.ducking.turn_over.assert_called_with(
+                        ["assist_satellite.ks_" + room]
+                    )
+        self.assertEqual(await self.say("Alexa, set volume to forty."), "")
+        self.assertEqual(self.r.set_volume.await_args.args[1], 0.4)
+
+    async def test_volume_with_nothing_playing(self):
+        self.with_music("idle")
+        self.assertEqual(await self.say("Alexa, turn up the volume."), "Volume up.")
+        self.r.ducking.turn_over.assert_not_called()
+        self.r.step_volume.reset_mock()
+        self.assertIsNone(await self.say("Alexa, turn it up."))
+        self.r.step_volume.assert_not_awaited()
+
+    async def test_volume_failure_and_limits_are_said_once(self):
+        self.with_music(status="at_limit")
+        self.assertEqual(
+            await self.say("Turn it up."), "The volume is already at its highest."
+        )
+        self.r.step_volume.side_effect = ValueError("That speaker is unavailable")
+        with self.assertLogs("custom_components.echo_experience.relay", "WARNING"):
+            self.assertEqual(
+                await self.say("Turn it up."), "Sorry, I couldn't change the volume."
+            )
+
+    async def test_volume_needs_a_speaker_and_the_right_room(self):
+        self.with_music()
+        self.dots["study"]["music_player"] = None
+        self.assertIsNone(await self.say("Turn up the volume.", "study"))
+        for text in ("Turn up the heating.", "Set the kitchen volume to 40", "Turn the lights down."):
+            self.assertIsNone(await self.say(text))
+        self.entries["assist_satellite.ks_bedroom"].area = "studio"
+        self.assertIsNone(await self.say("Turn up the volume."))
+        self.r.step_volume.assert_not_awaited()
+
     async def test_persistence_and_sensor_isolation(self):
         settings = self.store.async_save.call_args.args[0]
         self.assertEqual(settings, dict(enabled=True, kitchen_household_readings=True))

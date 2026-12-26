@@ -15,8 +15,8 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt
 
 from . import brief
-from .core import spoken_seconds, timer_words
-from .relay import REPLY_NOT_HEARD, strip_wake_word, unsure_power
+from .core import satellites, spoken_seconds, timer_words
+from .relay import REPLY_NOT_HEARD, room_volume, strip_wake_word, unsure_power
 
 _LOGGER = logging.getLogger(__name__)
 WAKE_WORDS = ('alexa',)
@@ -465,6 +465,10 @@ class LightHolds:
             if profile and unsure_power(user_input.text):
                 # The model's tools refuse these words; it could only say "The action failed."
                 return REPLY_NOT_HEARD
+            if profile and profile.get("music_player"):
+                speech = await self._volume(profile, user_input)
+                if speech is not None:
+                    return speech
             if pilot and pilot.enabled:
                 # A room that answers for itself has had no relay to take a misheard wake word off a question.
                 text = strip_wake_word(user_input.text, WAKE_WORDS)
@@ -473,6 +477,25 @@ class LightHolds:
                     user_input.text = text
                 return brief.reply(await pilot.respond(user_input))
         return answer
+
+    async def _volume(self, profile, user_input):
+        """Louder, quieter or a level, done here as the relay does it for its rooms."""
+        runtime = self.runtime
+        try:
+            runtime.voice_area(profile, user_input.device_id, require_area=False)
+        except ValueError:
+            return None
+        speech = await room_volume(
+            runtime,
+            profile,
+            strip_wake_word(user_input.text, WAKE_WORDS),
+            user_input.context,
+        )
+        if speech == "":
+            if ducking := getattr(runtime, "ducking", None):
+                ducking.turn_over(satellites(profile))
+            return brief.Silent()
+        return speech
 
     async def _hold_voice(self, user_input):
         runtime = self.runtime

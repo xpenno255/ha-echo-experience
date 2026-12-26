@@ -1,5 +1,11 @@
 # Changes
 
+## 0.30.0 - Volume by voice works the same in every room
+
+- "Turn up the volume", "turn it down", "set the volume to 40", "a lot louder" and "mute" are carried out at once in every room with a music speaker. Until now only requests heard by the kitchen's speakers were; elsewhere the model handled them, which took longer and spoke over the music.
+- As in the kitchen, nothing is said while music plays. With nothing playing a request that names the volume is confirmed, and "turn it up" goes to the model as before.
+- Restart Core after installing.
+
 ## 0.29.1 - Speakers duck together
 
 - A room's speakers are all turned down at the same moment when an Echo starts listening. They were done one after another, so in the kitchen the dining room and Move speakers went down about 0.08 s after the first, and a speaker slow to answer held up the rest.

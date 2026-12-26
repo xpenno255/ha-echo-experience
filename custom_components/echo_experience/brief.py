@@ -19,3 +19,14 @@ def reply(answer):
     # Looked up, never imported: the fork has loaded it already or it is not there to play anything.
     marker = getattr(sys.modules.get(MODULE), "Acknowledgement", None)
     return marker(answer) if isinstance(marker, type) and issubclass(marker, str) else answer
+
+
+class Silent(str):
+    """An empty answer that still counts as one: the request is done and nothing is to be said.
+
+    The fork's hook takes any true value as the answer and hands everything else to the model, which would carry out
+    the same request a second time.
+    """
+
+    def __bool__(self):
+        return True

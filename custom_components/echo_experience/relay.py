@@ -297,6 +297,55 @@ def sounds_like_timer_stop(text):
     return max(difflib.SequenceMatcher(None, phrase, form).ratio() for form in TIMER_STOP_FORMS) >= TIMER_STOP_SIMILARITY
 
 
+async def room_volume(runtime, p, text, context):
+    """Carry out a volume request in this room and return what to say about it: nothing while music plays (hearing
+    it change is the answer), a word or two otherwise. None: not a volume request for here, so it goes on unchanged
+    ("turn it up" or "mute" with nothing playing, "unmute" with nothing paused).
+
+    Every room uses this, whether the request came through the relay or straight to Echo Home.
+    """
+    wanted = volume_request(text)
+    if wanted and (wanted[1] or runtime.music_playing(p)):
+        kind, value, clear = 'steps', wanted[0], wanted[1]
+    else:
+        command = volume_command(text)
+        if not command:
+            return None
+        kind, value, clear = command
+    playing = runtime.music_playing(p)
+    if kind == 'mute' and not playing:
+        return None
+    if kind == 'unmute':
+        target = runtime.playback_target(p)
+        if getattr(runtime.hass.states.get(target), 'state', None) != 'paused' if target else True:
+            return None
+    if not clear and not playing and kind not in ('mute', 'unmute'):
+        return None
+    try:
+        if kind == 'range':
+            speech = REPLY_VOLUME_RANGE
+        elif kind in ('mute', 'unmute'):
+            await runtime.music(p, {'action': 'pause' if kind == 'mute' else 'resume'}, context)
+            speech = ''
+        elif kind in ('set', 'max'):
+            level = 1.0 if kind == 'max' else value / 100
+            result = await runtime.set_volume(p, level, context=context)
+            if result['capped'] and kind == 'set':
+                speech = REPLY_VOLUME_CAPPED.format(n=result['volume'])
+            else:
+                speech = '' if result['playing'] else REPLY_VOLUME_SET.format(n=result['volume'])
+        else:
+            direction = 1 if value > 0 else -1
+            amount = {'points': abs(value)} if kind != 'steps' else {'steps': abs(value)} if abs(value) != 1 else {}
+            result = await runtime.step_volume(p, direction, context=context, **amount)
+            speech = REPLY_VOLUME_LIMIT[direction] if result['status'] == 'at_limit' else '' if result['playing'] else REPLY_VOLUME[direction]
+    except Exception as err:  # noqa: BLE001 - a speaker that is away or refuses
+        _LOGGER.warning('Echo Experience: could not change the volume for %s: %s', p['id'], err)
+        return REPLY_VOLUME_FAILED
+    _LOGGER.info('Echo Experience: %r taken as volume %s %s for %s', text, kind, value, p['id'])
+    return speech
+
+
 def alarm_stop(text):
     """A short phrase with "stop" in it that is not a clear request for something else. Only means the alarm while
     one is sounding; see ALARM_STOP."""
@@ -390,14 +439,12 @@ class Relay:
             # this Echo the intent is clear enough to say it plainly; without one the words go on unchanged.
             _LOGGER.info('Echo Experience relay: %r taken as %r for %s', text, TIMER_STOP, p['id'])
             text = TIMER_STOP
-        wanted = volume_request(text)
-        if wanted and (wanted[1] or self.runtime.music_playing(p)):
-            return self.reply(user_input, await self.step_volume(p, wanted[0], text, user_input))
-        command = volume_command(text)
-        if command:
-            speech = await self.change_volume(p, command, text, user_input)
-            if speech is not None:
-                return self.reply(user_input, speech)
+        speech = await room_volume(self.runtime, p, text, user_input.context)
+        if speech is not None:
+            if not speech:
+                self.turn_over(p)
+            route = self.runtime.stop_route
+            return self.reply(user_input, await route.voice_on_echo(user_input, speech) if speech and route else speech)
         added = heard_as_add(text)
         if added and self.runtime.timers(p):
             _LOGGER.info('Echo Experience relay: %r taken as %r for %s', text, added, p['id'])
@@ -417,65 +464,6 @@ class Relay:
             self.hass, text, user_input.conversation_id, user_input.context, language=user_input.language,
             agent_id=agent, device_id=user_input.device_id, satellite_id=getattr(user_input, 'satellite_id', None),
             extra_system_prompt=getattr(user_input, 'extra_system_prompt', None))
-
-    async def step_volume(self, p, direction, text, user_input):
-        """One step louder or quieter, and what to say about it: nothing while music plays (hearing it change is
-        the answer), a word or two on the Echo otherwise."""
-        try:
-            result = await self.runtime.step_volume(p, direction, context=user_input.context)
-        except Exception as err:  # noqa: BLE001 - a speaker that is away or refuses
-            _LOGGER.warning('Echo Experience relay: could not change the volume for %s: %s', p['id'], err)
-            speech = REPLY_VOLUME_FAILED
-        else:
-            _LOGGER.info('Echo Experience relay: %r taken as volume %s for %s (%s)', text, result['direction'], p['id'], result['status'])
-            speech = REPLY_VOLUME_LIMIT[direction] if result['status'] == 'at_limit' else '' if result['playing'] else REPLY_VOLUME[direction]
-        if not speech:
-            self.turn_over(p)
-        route = self.runtime.stop_route
-        return await route.voice_on_echo(user_input, speech) if speech and route else speech
-
-    async def change_volume(self, p, command, text, user_input):
-        """Carry out a volume_command and say what needs saying, as step_volume does. None: not for here after all
-        (mute with nothing playing, unmute with nothing paused, a level that does not name the sound with nothing
-        playing), and the request goes on unchanged."""
-        kind, value, clear = command
-        playing = self.runtime.music_playing(p)
-        if kind == 'mute' and not playing:
-            return None
-        if kind == 'unmute':
-            target = self.runtime.playback_target(p)
-            if getattr(self.hass.states.get(target), 'state', None) != 'paused' if target else True:
-                return None
-        if not clear and not playing and kind not in ('mute', 'unmute'):
-            return None
-        context = user_input.context
-        try:
-            if kind == 'range':
-                speech = REPLY_VOLUME_RANGE
-            elif kind in ('mute', 'unmute'):
-                await self.runtime.music(p, {'action': 'pause' if kind == 'mute' else 'resume'}, context)
-                speech = ''
-            elif kind in ('set', 'max'):
-                level = 1.0 if kind == 'max' else value / 100
-                result = await self.runtime.set_volume(p, level, context=context)
-                if result['capped'] and kind == 'set':
-                    speech = REPLY_VOLUME_CAPPED.format(n=result['volume'])
-                else:
-                    speech = '' if result['playing'] else REPLY_VOLUME_SET.format(n=result['volume'])
-            else:
-                direction = 1 if value > 0 else -1
-                amount = {'steps': abs(value)} if kind == 'steps' else {'points': abs(value)}
-                result = await self.runtime.step_volume(p, direction, context=context, **amount)
-                speech = REPLY_VOLUME_LIMIT[direction] if result['status'] == 'at_limit' else '' if result['playing'] else REPLY_VOLUME[direction]
-        except Exception as err:  # noqa: BLE001 - a speaker that is away or refuses
-            _LOGGER.warning('Echo Experience relay: could not change the volume for %s: %s', p['id'], err)
-            speech = REPLY_VOLUME_FAILED
-        else:
-            _LOGGER.info('Echo Experience relay: %r taken as volume %s %s for %s', text, kind, value, p['id'])
-        if not speech:
-            self.turn_over(p)
-        route = self.runtime.stop_route
-        return await route.voice_on_echo(user_input, speech) if speech and route else speech
 
     def turn_over(self, p):
         """Nothing will be said for this request, so the music it lowered can come straight back."""
