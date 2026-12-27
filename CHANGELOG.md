@@ -1,5 +1,16 @@
 # Changes
 
+## 0.36.0 - A recipe has its own pages, and is quiet
+
+- With a screen in the room, a recipe is no longer read out unless you ask. "Open my chilli recipe", "next step", "go to step three", "make it for six" and "show me the ingredients" change the screen, with the short action sound at most.
+- "Read this step out", "read the next step", "read the ingredients", "read the notes" and "repeat that" are spoken. So are direct questions, such as "how much cumin?" and "what temperature should the oven be?", without the recipe leaving the screen.
+- The recipe has four full-size pages: Overview (picture, preparation, cooking and total time, servings, every oven and hob setting with its step, and the recipes it uses), Ingredients, Method and Notes. "Show me the method" and a touch turn to them.
+- Method lists every step, each with its temperature and a timer button for its times. The step being cooked is marked and kept at the top.
+- "Scroll down" and "scroll up".
+- Recipes is in the main bar at the bottom of the screen.
+- In a room without a screen the steps are still spoken, and opening a recipe only says its name.
+- Restart Core after installing, and reload the display.
+
 ## 0.35.0 - Cooking from a recipe
 
 - "Open my chilli recipe": opens a recipe saved in HomeGuide, in any room. "What recipes do I have?" and "what recipes do we have with chicken?" list them. When two fit, both are named.

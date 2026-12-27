@@ -9,7 +9,7 @@ import aiohttp
 
 import test_experience  # noqa: F401 - bootstraps the package like the other suites
 from custom_components import echo_experience as module
-from custom_components.echo_experience import Experience, native, recipes
+from custom_components.echo_experience import Experience, brief, native, recipes
 from custom_components.echo_experience.offline import Offline
 from custom_components.echo_experience.recipes import Ask, Cookbook, close_enough, request, say, times, wanted
 from custom_components.echo_experience.screen_hold import ScreenHold
@@ -70,11 +70,12 @@ class WordsTest(unittest.TestCase):
 
     def test_cooking(self):
         for operation, texts in {
-            'next': ('Next step', "What's next?", 'next', "Okay, I'm done", 'Read me the next step', 'Go to the next one', 'What do I do next?'),
+            'next': ('Next step', "What's next?", 'next', "Okay, I'm done", 'Read me the next step', 'Go to the next one', 'What do I do next?', 'Read out the next step', 'What do I do after that?'),
             'previous': ('Go back a step', 'Previous step', 'go back', 'What was the last step?'), 'last': ('The last step', 'Skip to the final step'),
-            'repeat': ('Repeat that', 'Say that again', 'Read it again', 'What step am I on?', 'Where was I?'),
+            'repeat': ('Repeat that', 'Say that again', 'Read it again', 'Read that out', 'Read the method'), 'where': ('What step am I on?', 'Where was I?', 'Show me this step'),
+            'method': ('Show me the method', 'Let me see the cooking instructions', 'Can I see the steps?', 'Go to the steps', 'Back to the instructions'), 'overview': ('Show the overview', 'Go back to the overview page'), 'scroll': ('Scroll down', 'Page up', 'Scroll down a bit more'),
             'first': ("Let's start cooking", 'Start again', 'Start from the beginning'),
-            'ingredients': ('Read the ingredients', 'What are the ingredients?', 'What do I need?', "What's in it?"),
+            'ingredients': ('Read the ingredients', 'Show me the ingredients', 'Let me have a look at the ingredients', 'Go back to the ingredients', 'What are the ingredients?', 'What do I need?', "What's in it?"),
             'times': ('How long does it take?', 'How many people does it serve?'), 'timer': ('Set a timer for this step', 'Start a timer for that', 'Time this step'),
             'show': ('Show the recipe', 'Back to the recipe'), 'close': ('Close the recipe', "I'm finished cooking"),
         }.items():
@@ -83,7 +84,7 @@ class WordsTest(unittest.TestCase):
                     self.assertEqual(getattr(request(text, True), 'operation', None), operation)
 
     def test_a_step_by_number(self):
-        for text, n in {'Go to step 3': 3, 'Step two': 2, 'Read me step to': 2, 'step for': 4, 'Go back to the first step': 1, 'Can you read me the second step again?': 2, 'Skip to step twenty one': 21}.items():
+        for text, n in {'Go to step 3': 3, 'Read out step two': 2, 'What does step three say?': 3, 'Read step 4 to me': 4, 'Step two': 2, 'Read me step to': 2, 'step for': 4, 'Go back to the first step': 1, 'Can you read me the second step again?': 2, 'Skip to step twenty one': 21}.items():
             self.assertEqual(request(text, True), Ask('step', number=n), text)
 
     def test_amounts(self):
@@ -163,6 +164,7 @@ class SpokenTest(unittest.TestCase):
 class CookingTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.p = {'id': 'kitchen', 'area_id': 'kitchen'}
+        self.dot = {**self.p, 'id': 'dot', 'screenless': True}  # where there is nothing to look at
         self.guide = Guide()
         self.hass = NS(config_entries=NS(async_entries=lambda d: [NS(runtime_data=NS(client=self.guide))] if d == 'homeguide' else []))
         self.runtime = NS(publish=AsyncMock(), execute=AsyncMock(), music_playing=Mock(return_value=False), screen_hold=NS(schedule=Mock()))
@@ -172,46 +174,45 @@ class CookingTest(unittest.IsolatedAsyncioTestCase):
         return await self.book.answer(p or self.p, text)
 
     async def test_from_start_to_finish(self):
-        self.assertEqual(await self.ask('Open my tomato soup recipe'), 'Tomato Soup. It serves 4 and takes 35 minutes. Say next step to begin.')
-        self.assertEqual(await self.ask('How much cumin?'), '1 and a half teaspoons of ground cumin.')
-        self.assertEqual(await self.ask('Next step'), 'Step 1. Chop everything.')
-        self.assertEqual(await self.ask('next'), 'Step 2. Simmer for 20 to 25 minutes.')
-        self.assertEqual(await self.ask('Repeat that'), 'Step 2. Simmer for 20 to 25 minutes.')
-        self.assertEqual(await self.ask("What's next?"), 'Step 3, the last one. To serve. Rest for 5 minutes, then warm for 30 seconds.')
-        self.assertEqual(await self.ask('Next step'), recipes.FINISHED)
-        self.assertEqual(await self.ask('Go back a step'), 'Step 2. Simmer for 20 to 25 minutes.')
-        self.assertEqual(await self.ask('Go to step nine'), 'This recipe has 3 steps.')
-        self.assertEqual(await self.ask('Close the recipe'), 'OK.')
+        self.assertEqual(await self.ask('Open my tomato soup recipe', self.dot), 'Tomato Soup is open.')
+        self.assertEqual(await self.ask('How much cumin?', self.dot), '1 and a half teaspoons of ground cumin.')
+        self.assertEqual(await self.ask('Next step', self.dot), 'Step 1. Chop everything.')
+        self.assertEqual(await self.ask('next', self.dot), 'Step 2. Simmer for 20 to 25 minutes.')
+        self.assertEqual(await self.ask('Repeat that', self.dot), 'Step 2. Simmer for 20 to 25 minutes.')
+        self.assertEqual(await self.ask("What's next?", self.dot), 'Step 3, the last one. To serve. Rest for 5 minutes, then warm for 30 seconds.')
+        self.assertEqual(await self.ask('Next step', self.dot), recipes.FINISHED)
+        self.assertEqual(await self.ask('Go back a step', self.dot), 'Step 2. Simmer for 20 to 25 minutes.')
+        self.assertEqual(await self.ask('Go to step nine', self.dot), 'This recipe has 3 steps.')
+        self.assertEqual(await self.ask('Close the recipe', self.dot), 'OK.')
         self.assertIsNone(self.book.state(self.p))
-        self.assertEqual(self.runtime.publish.await_args.args, (self.p, 'home', {'recipe': None}))
-        self.assertIsNone(await self.ask('Next step'))
+        self.assertIsNone(await self.ask('Next step', self.dot))
 
     async def test_servings(self):
-        await self.ask('Open my tomato soup recipe')
-        await self.ask('Next step')
-        self.assertIn('for 8', await self.ask('Double it'))
+        await self.ask('Open my tomato soup recipe', self.dot)
+        await self.ask('Next step', self.dot)
+        self.assertIn('for 8', await self.ask('Double it', self.dot))
         self.assertEqual(self.guide.calls[-1][2], {'servings': '8'})
         self.assertEqual(self.book.cooking(self.p).step, 1)
-        self.assertEqual(await self.ask('How much cumin?'), '3 teaspoons of ground cumin.')
-        self.assertIn('as it is written', await self.ask('How much tomatoes do I need?'))
+        self.assertEqual(await self.ask('How much cumin?', self.dot), '3 teaspoons of ground cumin.')
+        self.assertIn('as it is written', await self.ask('How much tomatoes do I need?', self.dot))
         self.assertEqual(self.book.state(self.p)['servings'], 8)
-        self.assertIn('for 16', await self.ask('Double it'))
-        self.assertIn('as the recipe has them', await self.ask('Back to the original amounts'))
+        self.assertIn('for 16', await self.ask('Double it', self.dot))
+        self.assertIn('as the recipe has them', await self.ask('Back to the original amounts', self.dot))
         self.assertEqual(self.guide.calls[-1][2], {})
-        self.assertIn("can't change", await self.ask('Make it for 300 people'))
-        await self.ask('Open my plain cake recipe')
-        self.assertIn("doesn't say how many", await self.ask('Make it for six'))
+        self.assertIn("can't change", await self.ask('Make it for 300 people', self.dot))
+        await self.ask('Open my plain cake recipe', self.dot)
+        self.assertIn("doesn't say how many", await self.ask('Make it for six', self.dot))
 
     async def test_a_timer_for_the_step(self):
-        await self.ask('Open my tomato soup recipe')
-        self.assertEqual(await self.ask('Set a timer for this step'), recipes.NO_TIME)
-        await self.ask('Go to step 2')
-        self.assertEqual(await self.ask('Set a timer for this step'), 'Timer set for 20 minutes. The recipe says 20 to 25 minutes.')
+        await self.ask('Open my tomato soup recipe', self.dot)
+        self.assertEqual(await self.ask('Set a timer for this step', self.dot), recipes.NO_TIME)
+        await self.ask('Go to step 2', self.dot)
+        self.assertEqual(await self.ask('Set a timer for this step', self.dot), 'Timer set for 20 minutes. The recipe says 20 to 25 minutes.')
         self.assertEqual(self.runtime.execute.await_args.args[1:3], ('timer', {'operation': 'start', 'name': 'Step 2', 'seconds': 1200}))
         self.assertTrue(self.runtime.execute.await_args.kwargs['recipe_step'])
         self.runtime.execute.reset_mock()
-        await self.ask('Go to step 3')
-        self.assertIn('5 minutes and 30 seconds', await self.ask('Set a timer for this step'))
+        await self.ask('Go to step 3', self.dot)
+        self.assertIn('5 minutes and 30 seconds', await self.ask('Set a timer for this step', self.dot))
         self.runtime.execute.assert_not_awaited()
         await self.book.from_args(self.p, {'operation': 'timer', 'number': 2})
         self.assertEqual(self.runtime.execute.await_args.args[2]['seconds'], 30)
@@ -230,24 +231,24 @@ class CookingTest(unittest.IsolatedAsyncioTestCase):
         spice = {**SOUP, 'id': 7, 'title': 'Taco Seasoning', 'steps': [{'text': 'Mix it.'}]}
         chilli = {**SOUP, 'id': 6, 'title': 'Keto Chilli (Award Winning!)', 'linked': [{'id': 7, 'title': 'Taco Seasoning', 'phrase': 'taco seasoning'}, {'title': 'Corn Bread', 'url': 'x', 'phrase': ''}]}
         self.guide.recipes = (chilli, spice, {**SOUP, 'id': 8, 'title': 'Fish Taco Seasoning Mix'})
-        self.assertEqual(await self.ask('Open my chilli recipe'), 'Keto Chilli. It serves 4 and takes 35 minutes. It also uses the recipe for Taco Seasoning. Say next step to begin.')
+        self.assertEqual(await self.ask('Open my chilli recipe', self.dot), 'Keto Chilli is open.')
         self.assertIn('Taco Seasoning, to be opened by name', self.book.note(self.p))
-        await self.ask('Double it')
-        await self.ask('Go to step 2')
+        await self.ask('Double it', self.dot)
+        await self.ask('Go to step 2', self.dot)
         self.assertEqual((await self.book.from_args(self.p, {'operation': 'read', 'name': 'taco seasoning'}))['recipe'], 'Taco Seasoning')
         self.assertEqual((await self.book.from_args(self.p, {'operation': 'read', 'name': 'Keto Chilli'}))['recipe'], 'Keto Chilli (Award Winning!)')
-        self.assertEqual(await self.ask('Back to the main recipe'), 'This is the only recipe that is open.')
-        self.assertTrue((await self.ask('How do I make the taco seasoning?')).startswith('Taco Seasoning. '))
+        self.assertEqual(await self.ask('Back to the main recipe', self.dot), 'This is the only recipe that is open.')
+        self.assertTrue((await self.ask('How do I make the taco seasoning?', self.dot)) == 'Taco Seasoning is open.')
         self.assertEqual(self.book.state(self.p)['parent'], 'Keto Chilli (Award Winning!)')
-        self.assertEqual(await self.ask('Next step'), 'Step 1. Mix it.')
+        self.assertEqual(await self.ask('Next step', self.dot), 'Step 1. Mix it.')
         self.assertEqual((await self.book.from_args(self.p, {'operation': 'read'}))['recipe'], 'Taco Seasoning')
-        self.assertIsNone(await self.ask('Go back to the pasta'))
-        self.assertEqual(await self.ask('Go back to the chilli'), 'Back to Keto Chilli, step 2.')
+        self.assertIsNone(await self.ask('Go back to the pasta', self.dot))
+        self.assertEqual(await self.ask('Go back to the chilli', self.dot), 'Back to Keto Chilli, step 2.')
         self.assertEqual((self.book.state(self.p)['servings'], self.book.state(self.p)['parent']), (8, None))
-        await self.ask('Open the linked recipe')
-        self.assertEqual(await self.ask('Close the recipe'), 'Back to Keto Chilli, step 2.')
-        self.assertEqual(await self.ask('Open the corn bread recipe'), "The recipe for Corn Bread isn't saved in HomeGuide yet.")
-        await self.ask('Close the recipe')
+        await self.ask('Open the linked recipe', self.dot)
+        self.assertEqual(await self.ask('Close the recipe', self.dot), 'Back to Keto Chilli, step 2.')
+        self.assertEqual(await self.ask('Open the corn bread recipe', self.dot), "The recipe for Corn Bread isn't saved in HomeGuide yet.")
+        await self.ask('Close the recipe', self.dot)
         self.assertIsNone(self.book.cooking(self.p))
 
     async def test_heat(self):
@@ -257,7 +258,7 @@ class CookingTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.ask('What temperature should the oven be?'), 'Step 3 says 180 degrees, 160 degrees fan, gas 4.')
         await self.ask('Next step')
         self.assertEqual(await self.ask('What heat should it be on?'), 'This step says medium heat.')
-        self.assertEqual(self.book.state(self.p)['heat'], [hob])
+        self.assertEqual((self.book.state(self.p)['heat'], self.book.state(self.p)['steps'][0]['heat']), ({'oven': [oven['text']], 'hob': ['medium heat']}, [hob]))
         await self.ask('Next step')
         self.assertEqual(await self.ask('What temperature do I need?'), 'Step 1 says medium heat.')
         await self.ask('Open my bean stew recipe')
@@ -275,7 +276,9 @@ class CookingTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('Mild', self.book.state(self.p)['notes'])
         self.assertIn('FREEZE', (await self.book.from_args(self.p, {'operation': 'read'}))['notes'])
         await self.ask('Open my bean stew recipe')
-        said = await self.ask('Are there any tips?')
+        self.assertEqual(await self.ask('Are there any tips?'), 'OK.')
+        self.assertEqual(self.runtime.publish.await_args.args[2]['page'], 'notes')
+        said = await self.ask('Read the tips')
         self.assertTrue(said.endswith('The rest is on the screen.') and len(said) < 700)
         await self.ask('Open my plain cake recipe')
         self.assertEqual(await self.ask('Read the notes'), 'This recipe has no notes.')
@@ -287,11 +290,15 @@ class CookingTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.ask('Open my tomato recipe'), "There's Tomato Soup and Tomato Stew. Say open, and the one you want.")
         self.assertEqual(self.runtime.publish.await_args.args[2]['list'], [{'id': 1, 'title': 'Tomato Soup'}, {'id': 3, 'title': 'Tomato Stew'}])
         self.assertIsNone(self.book.cooking(self.p))
+        self.guide.recipes = (STEW, {**SOUP, 'title': 'Easy Bean Stew'})
+        self.assertEqual(await self.ask('Open the bean stew recipe'), 'OK.')
+        self.assertEqual(self.book.cooking(self.p).recipe['title'], 'Bean Stew')
 
     async def test_the_list(self):
-        self.assertEqual(await self.ask('What recipes do I have?'), 'You have 3 recipes: Tomato Soup, Plain Cake and Bean Stew.')
+        self.assertEqual(await self.ask('What recipes do I have?'), '3 recipes.')
+        self.assertEqual(await self.ask('What recipes do I have?', self.dot), 'You have 3 recipes: Tomato Soup, Plain Cake and Bean Stew.')
         self.guide.recipes = tuple({**SOUP, 'id': n, 'title': f'Soup {n}'} for n in range(12))
-        self.assertTrue((await self.ask('List my recipes')).endswith('Soup 7, and 4 more.'))
+        self.assertTrue((await self.ask('Read me my recipes')).endswith('Soup 7, and 4 more.'))
 
     async def test_home_guide_down_or_old(self):
         for fail, said in ((failed(404), recipes.TOO_OLD), (failed(500), recipes.UNREACHABLE), (TimeoutError(), recipes.UNREACHABLE), (aiohttp.ClientConnectionError(), recipes.UNREACHABLE)):
@@ -323,11 +330,39 @@ class CookingTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.runtime.publish.await_args.args[1], 'recipe')
         await self.ask('Go to step 2')
         shown = self.runtime.publish.await_args.args[2]['recipe']
-        self.assertEqual((shown['title'], shown['step'], shown['times'], shown['servings'], shown['written_for']), ('Tomato Soup', 2, ['20-25 minutes'], 4, 4))
+        self.assertEqual((shown['title'], shown['step'], shown['steps'][1]['times'], shown['servings'], shown['written_for']), ('Tomato Soup', 2, ['20-25 minutes'], 4, 4))
         hold = object.__new__(ScreenHold)
         hold.runtime = self.runtime
         self.assertTrue(hold.cooking(self.p))
         self.runtime.screen_hold.schedule.assert_called_with(self.p)
+
+    async def test_with_a_screen_it_is_quiet_until_asked_to_read(self):
+        self.guide.recipes = ({**SOUP, 'notes': 'Freezes well.'}, CAKE, STEW)
+        pages = lambda: (self.runtime.publish.await_args.args[2].get('page'), self.book.cooking(self.p).step)  # noqa: E731
+        for text, said, page in (
+                ('Open my tomato soup recipe', 'OK.', ('overview', 0)), ('What do I need?', 'OK.', ('ingredients', 0)), ('Next step', 'OK.', ('method', 1)),
+                ('Read the next step', 'Step 2. Simmer for 20 to 25 minutes.', ('method', 2)), ('Go to step 3', 'OK.', ('method', 3)), ('What step am I on?', 'Step 3 of 3.', ('method', 3)),
+                ('Next step', recipes.FINISHED, ('method', 3)), ('Read me step one', 'Step 1. Chop everything.', ('method', 1)), ('Read that out', 'Step 1. Chop everything.', ('method', 1)),
+                ('Show the notes', 'OK.', ('notes', 1)), ('Read the notes', 'Freezes well.', ('notes', 1)), ('Show the overview', 'OK.', ('overview', 1)), ('Show me the method', 'OK.', ('method', 1)),
+                ('Double it', 'OK.', (None, 1)), ('How much cumin?', '3 teaspoons of ground cumin.', (None, 1)), ('How long does it take?', 'It takes 35 minutes: 10 minutes to prepare and 25 minutes to cook. It serves 8.', (None, 1)),
+                ('How much butter do I need?', "The recipe doesn't list butter.", (None, 1))):
+            with self.subTest(text=text):
+                self.runtime.publish.reset_mock()
+                self.assertEqual((await self.ask(text), pages()), (said, page))
+        self.assertTrue((await self.ask('Read the ingredients')).startswith('3 teaspoons of ground cumin.'))
+        self.assertEqual(self.book.state(self.p)['page'], 'ingredients')
+        await self.ask('Scroll up')
+        self.assertEqual(self.runtime.publish.await_args.args[2]['scroll'], -1)
+        self.assertEqual(await self.ask('Scroll down', self.dot), 'There is no screen here.')
+        self.assertEqual(await self.ask('Close the recipe'), 'OK.')
+        self.assertEqual(self.runtime.publish.await_args.args, (self.p, 'home', {'recipe': None}))
+
+    async def test_the_model_reads_only_when_asked(self):
+        await self.ask('Open my tomato soup recipe')
+        for said, message in (('Could we move along then', 'OK.'), ('Move along and read it to me', 'Step 2. Simmer for 20 to 25 minutes.')):
+            self.assertEqual((await self.book.from_args(self.p, {'operation': 'next'}, said=said))['message'], message)
+        await self.book.from_args(self.p, {'operation': 'timer', 'number': 2, 'step': 3})
+        self.assertEqual((self.book.cooking(self.p).step, self.runtime.execute.await_args.args[2]['seconds']), (3, 30))
 
     async def test_the_model_knows_that_a_recipe_is_open(self):
         self.assertEqual(self.book.note(self.p), '')
@@ -379,7 +414,7 @@ class CookingTest(unittest.IsolatedAsyncioTestCase):
         turn = NS(profile=self.p, text='Next step', raw='Next step', acts='dev', heard='dev', acts_satellite=None, route='')
         request = NS(text='Next step', device_id='dev', satellite_id=None, context=None)
         with patch.object(rules, '_stop', AsyncMock(return_value=None)), patch.object(rules.relay, 'room_volume', AsyncMock(return_value=None)):
-            self.assertEqual(await rules.decide(self.runtime, turn, request), 'Step 1. Chop everything.')
+            self.assertIsInstance(await rules.decide(self.runtime, turn, request), brief.Acknowledgement)  # the short sound
             self.assertEqual(turn.route, 'recipe')
             turn.text = 'Next song'
             self.assertEqual(await rules.decide(self.runtime, turn, request), 'Music.')

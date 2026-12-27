@@ -1,10 +1,12 @@
-"""Cooking from a HomeGuide recipe: open it, hear the steps one at a time, ask for an amount, cook for more people.
+"""Cooking from a HomeGuide recipe: open it, go through its pages and steps, ask for an amount, cook for more people.
 
-The recipe that is open belongs to the room, so any Echo there can go on with it, and the room's screen shows it. What
-is said is taken from the recipe as it is saved. The language model is only for questions about it.
+The recipe that is open belongs to the room, so any Echo there can go on with it, and the room's screen shows it. With
+a screen the recipe is there to be read: moving through it is quiet, and it is read out only when that is asked for.
+Without one the steps are spoken. What is said is taken from the recipe as it is saved. The language model is only for
+questions about it.
 """
 import asyncio
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import difflib
 import logging
 import re
@@ -22,7 +24,9 @@ OPEN_FOR = 4 * 3600
 BRIGHT_FOR = 90 * 60
 MOST_NAMED = 8
 SAID_OF_NOTES = 600
-OPERATIONS = ('open', 'list', 'read', 'ingredients', 'amount', 'next', 'previous', 'repeat', 'first', 'last', 'step', 'servings', 'times', 'heat', 'notes', 'timer', 'show', 'back', 'close')
+OPERATIONS = ('open', 'list', 'read', 'ingredients', 'amount', 'next', 'previous', 'repeat', 'first', 'last', 'step', 'servings', 'times', 'heat', 'notes', 'timer', 'show', 'overview', 'method', 'where', 'scroll', 'back', 'close')
+# Answered in words, over the recipe that stays on the screen.
+QUESTIONS = {'amount', 'needs', 'heat', 'times'}
 
 UNREACHABLE = "I can't reach HomeGuide just now."
 TOO_OLD = 'HomeGuide needs its recipe update first.'
@@ -30,6 +34,7 @@ NONE_OPEN = 'No recipe is open. Say open, and the name of the recipe.'
 NO_NAME = 'Say open, and the name of the recipe.'
 NO_TIME = "This step doesn't say how long. Say it yourself, like set a timer for ten minutes."
 FINISHED = 'That was the last step.'
+DONE = 'OK.'  # heard as a short sound
 
 
 class NotDone(ValueError):
@@ -46,6 +51,7 @@ class Cooking:
     step: int = 0  # 0 is before the first
     used: float = field(default_factory=time.time)
     parent: 'Cooking | None' = None  # the recipe this one is a part of, at the step it was left
+    page: str = 'overview'  # the page the screen was last sent to
 
     @property
     def steps(self):
@@ -59,9 +65,12 @@ class Ask:
     name: str = ''
     number: float | None = None
     sure: bool = True
+    aloud: bool = False  # asked to be read out, also where there is a screen
 
 
 # ---- what was said ----
+
+ALOUD = re.compile(r"\b(?:read|say|tell|repeat|speak|aloud|out loud|what was that)\b")
 
 _WORDS = '|'.join((*NUMBER_TENS, *NUMBER_ONES))
 _N = rf'(?:\d{{1,3}}|(?:{_WORDS})(?:[ -](?:{_WORDS}))?)'
@@ -81,6 +90,7 @@ def _any(*forms):
     return [re.compile(_LEAD + f) for f in forms]
 
 
+_SEE = r"(?:(?:show|give)(?: me)?|open|see|(?:let me|let's|lets|can i|could i|can we|i want to|i'd like to) (?:see|look at|have a look at)|(?:bring|pull) up|go (?:back )?to|back to)"
 # Said at any time.
 OPEN = _any(
     rf"(?:open|start|load|bring up|pull up|get|find|show(?: me)?|read(?: me)?|give me|tell me|what's|what is) (?:up )?(?P<whose>the |my |our |a |an )?recipe (?:for |called )(?:the |a |an |some )?(?P<name>.+?)(?: again)?",
@@ -100,8 +110,8 @@ LIST = _any(
 _STEP = r'(?:step|instruction|bit|part|one)'
 COOKING = [(op, form) for op, forms in (
     ('next', _any(
-        rf"(?:(?:go|move|skip|on) (?:on )?(?:to )?|read(?: me| out)? |give me |tell me |what's |what is |say |do )?{_THE}next {_STEP}",
-        r"(?:what's next|what is next|what do (?:i|we) do (?:next|now)|what next|what now|then what|and then|(?:carry on|continue|go on) with the recipe)",
+        rf"(?:(?:go|move|skip|on) (?:on )?(?:to )?|read(?: me| out| out loud)* |give me |tell me |what's |what is |say |do )?{_THE}next {_STEP}(?: out| to me| aloud| out loud)*",
+        r"(?:what's next|what is next|what do (?:i|we) do (?:next|now|after (?:that|this))|what next|what now|then what|and then|(?:carry on|continue|go on) with the recipe)",
         rf"(?:i'm |i am |we're |that's |i've )?(?:done|finished|ready)(?: with)?(?: (?:that|this)(?: {_STEP})?)?")),
     ('previous', _any(
         rf"(?:go |take me |move )?back (?:a|one|to the (?:last|previous)) {_STEP}",
@@ -110,15 +120,23 @@ COOKING = [(op, form) for op, forms in (
     ('last', _any(rf"(?:(?:go|skip|jump) to |read(?: me)? |what's |what is )?{_THE}(?:last|final) step")),
     ('repeat', _any(
         rf"(?:repeat|read(?: me| out)?|say) (?:(?:that|this|the)(?: (?:current )?{_STEP})?|it)(?: (?:again|out))*",
+        r"what was that(?: again)?")),
+    ('where', _any(
         rf"(?:what|which) step (?:am i|are we|is this|is it)(?: on| at)?(?: now)?", r"(?:where was i|where were we|where are we|where am i)(?: up to)?(?: in the recipe)?",
-        r"what was that(?: again)?", rf"what's (?:this|the current) step(?: again)?")),
+        rf"(?:show(?: me)? |what's |what is )(?:this|the current|my) step(?: again)?")),
+    ('repeat', _any(r"read(?: me| out)* (?:the |all the )?(?:steps?|method|instructions|directions)(?: (?:out|again))*")),
+    ('method', _any(rf"{_SEE} (?:the |all the |all of the )?(?:cooking )?(?:method|steps|instructions|directions)(?: page)?|(?:the )?(?:method|instructions)")),
+    ('overview', _any(rf"{_SEE} (?:the )?(?:recipe )?(?:overview|summary|details|first page|front page|picture|photo)(?: page| of (?:it|the recipe))?|overview")),
+    ('scroll', _any(r"(?:scroll|page) (?:the (?:recipe|page|screen) )?(?P<way>down|up)(?: (?:a bit|a little|please|more|again|the (?:page|recipe|screen)))*", r"scroll(?: the (?:recipe|page))?")),
     ('first', _any(
         r"(?:start|begin)(?: the recipe| cooking| again)?(?: (?:from|at) the (?:start|beginning|top))?(?: again)?|start over",
         rf"(?:let's|lets) (?:start|begin|get started|go|cook|get cooking)(?: the recipe| cooking)?")),
     ('step', _any(
-        rf"(?:(?:go|skip|jump|move|back)(?: back)? to |read(?: me)? |show(?: me)? |what's |what is |start (?:at|from) )?{_THE}step (?:number )?(?P<n>{_N}|to|too|for)(?: again)?",
-        rf"(?:(?:go|skip|jump|move|back)(?: back)? to |read(?: me)? |show(?: me)? |what's |what is |start (?:at|from) )?{_THE}(?P<n>{_NTH}) step(?: again)?")),
+        rf"(?:(?:go|skip|jump|move|back)(?: back)? to |read(?: me| out| out loud)* |show(?: me)? |what's |what is |start (?:at|from) )?{_THE}step (?:number )?(?P<n>{_N}|to|too|for)(?: again| out| to me| aloud| out loud)*",
+        rf"what does step (?:number )?(?P<n>{_N}|to|too|for) say(?: again)?",
+        rf"(?:(?:go|skip|jump|move|back)(?: back)? to |read(?: me| out| out loud)* |show(?: me)? |what's |what is |start (?:at|from) )?{_THE}(?P<n>{_NTH}) step(?: again| out| to me| aloud| out loud)*")),
     ('ingredients', _any(
+        rf"{_SEE} (?:the |all the |all of the |my )?ingredients(?: (?:list|page|again))?",
         r"(?:read|list|show|tell|give|say)(?: me| out)*(?: all)?(?: of)? (?:the |my )?ingredients(?: (?:list|again|out|for (?:it|this|the recipe)))*",
         r"what(?:'s| is| are) (?:in (?:it|this|the recipe)|(?:the |all the )?ingredients(?: again| for (?:it|this|the recipe))?)",
         r"what (?:ingredients )?do (?:i|we) need(?: for (?:it|this|the recipe))?|ingredients")),
@@ -141,6 +159,7 @@ HEAT = _any(
 )
 BACK = _any(r"(?:go |take me |switch )?back to the (?:main|first|other|previous|big) (?:recipe|one)", r"(?:go |take me |switch )?back to (?:the |my |our )?(?P<name>(?!step|start|beginning|top|recipe|music|last|previous|original|normal)[\w' &,-]+?)(?: recipe)?")
 NOTES = _any(
+    rf"{_SEE} (?:the |my )?(?:recipe |cook's )?(?:notes|tips)(?: page| again)?",
     r"(?:read|show|tell|give|say)(?: me| out)*(?: all)? (?:the |my )?(?:recipe |cook's )?(?:notes?|tips?)(?: (?:out|again|for (?:it|this|the recipe)|(?:number )?(?P<n>\d{1,2}|one|two|to|too|three|four|for|five|six|seven|eight|nine|ten)))?",
     r"(?:what(?:'s| is| are| do| does)?|what's in) (?:the |that )?(?:recipe |cook's )?(?:notes?|tips?)(?: (?:number )?(?P<n>\d{1,2}|one|two|to|too|three|four|for|five|six|seven|eight|nine|ten))?(?: (?:say|says))?(?: again)?",
     r"(?:are there|does it have|do we have|have we got|any) (?:any )?(?:notes|tips)(?: (?:for|in|on|with) (?:it|this|the recipe))?", r"(?:recipe )?notes?(?: (?:number )?(?P<n>\d{1,2}|one|two|to|too|three|four|for|five|six|seven|eight|nine|ten))?",
@@ -214,6 +233,8 @@ def request(text, cooking=False, music=False):
                 n = None
                 if operation == 'step' and (n := {'to': 2, 'too': 2, 'for': 4}.get(m['n']) or whole(m['n'])) is None:
                     return None
+                if operation == 'scroll':
+                    n = -1 if m.groupdict().get('way') == 'up' else 1
                 return Ask(operation, number=n)
         if any(f.fullmatch(said) for f in HEAT):
             return Ask('heat', name='oven' if re.search(r'\b(?:oven|baking|bake|gas)\b', said) else 'hob' if re.search(r'\b(?:hob|pan)\b', said) else '')
@@ -507,12 +528,18 @@ class Cookbook:
         if not c:
             return None
         r = c.recipe
-        return {'id': r['id'], 'title': r['title'], 'servings': r.get('scaled_to') or r.get('servings'), 'written_for': r.get('servings'), 'servings_text': r.get('servings_text', ''),
-                'minutes': r.get('total_minutes'), 'ingredients': r['ingredients'], 'notes': r.get('notes') or '', 'steps': r['steps'], 'step': c.step, 'used': c.used,
-                'heat': c.steps[c.step - 1].get('heat', []) if c.step else [], 'oven': (r.get('heat') or {}).get('oven', []), 'parent': c.parent.recipe['title'] if c.parent else None,
-                'times': [w for _, w in times(c.steps[c.step - 1]['text'])] if c.step else []}
+        heat = r.get('heat') or {}
+        return {'id': r['id'], 'title': r['title'], 'image': r.get('image_url') or '', 'servings': r.get('scaled_to') or r.get('servings'), 'written_for': r.get('servings'),
+                'servings_text': r.get('servings_text', ''), 'prep': r.get('prep_minutes'), 'cook': r.get('cook_minutes'), 'minutes': r.get('total_minutes'),
+                'ingredients': r['ingredients'], 'notes': r.get('notes') or '', 'steps': [{**s, 'times': [w for _, w in times(s['text'])]} for s in c.steps],
+                'heat': {k: heat[k] for k in ('oven', 'hob', 'inside') if heat.get(k)}, 'linked': [{'id': x['id'], 'title': x['title']} for x in r.get('linked') or [] if x.get('id')],
+                'step': c.step, 'page': c.page, 'used': c.used, 'parent': c.parent.recipe['title'] if c.parent else None}
 
-    async def publish(self, p, payload=None):
+    async def publish(self, p, payload=None, page=None):
+        """Show the recipe. page: turn to this page; without one the screen stays at the page it is on."""
+        if page and (c := self.cooking(p)):
+            c.page = page
+            payload = {**(payload or {}), 'page': page}
         if screen_hold := getattr(self.runtime, 'screen_hold', None):
             screen_hold.schedule(p)
         if not p.get('screenless'):
@@ -530,13 +557,14 @@ class Cookbook:
         if asked is None or self.client() is None:
             return None
         try:
-            return (await self.run(p, asked, context, origin))['message']
+            return (await self.run(p, replace(asked, aloud=bool(ALOUD.search(plain(text)))), context, origin))['message']
         except NotDone as err:
             return None if err.soft or not asked.sure else str(err)
 
     # -- for the model and the screen --
 
-    async def from_args(self, p, args, context=None, origin=None):
+    async def from_args(self, p, args, context=None, origin=None, said=''):
+        """said: the user's words when it comes from the model; a touch has none."""
         operation = args.get('operation')
         if operation not in OPERATIONS:
             raise ValueError('Unknown recipe operation')
@@ -557,13 +585,28 @@ class Cookbook:
             raise ValueError('Name the ingredient.')
         if operation in ('step', 'servings') and not number:
             raise ValueError('Give the number.')
-        return await self.run(p, Ask(operation, str(args.get('name') or ''), number), context, origin)
+        if operation == 'timer' and args.get('step') and (c := self.cooking(p)) and 1 <= int(args['step']) <= len(c.steps):
+            c.step = int(args['step'])  # touched beside that step
+        return await self.run(p, Ask(operation, str(args.get('name') or ''), number, aloud=bool(ALOUD.search(plain(said)))), context, origin)
 
     async def run(self, p, asked, context=None, origin=None):
         c = self.cooking(p)
         if c:
             c.used = time.time()
-        return await getattr(self, '_' + asked.operation)(p, asked, context, origin)
+        try:
+            done = await getattr(self, '_' + asked.operation)(p, asked, context, origin)
+        except NotDone as err:
+            if not err.soft and self.cooking(p):
+                await self.publish(p)  # what is said does not take the place of the recipe
+            raise
+        if asked.operation in QUESTIONS and self.cooking(p):
+            await self.publish(p)
+        return done
+
+    @staticmethod
+    def _quiet(p, asked):
+        """Whether the screen says it all."""
+        return not p.get('screenless') and not asked.aloud
 
     def _here(self, p):
         if not (c := self.cooking(p)):
@@ -576,32 +619,23 @@ class Cookbook:
         while above:
             if above.recipe['id'] == recipe_id:  # back where it was left, with its servings
                 above.used, self.open[self.room(p)] = time.time(), above
-                return await self.publish(p)
+                return await self.publish(p, page=above.page)
             above = above.parent
         recipe = await self.get(f'/api/recipes/{recipe_id}', **({'servings': f'{servings:g}'} if servings else {}))
         c = self.cooking(p)
         if c and c.recipe['id'] == recipe['id']:
             c.recipe, c.step, c.used = recipe, min(c.step, len(recipe['steps'])), time.time()
+            await self.publish(p)
         else:
             part = c and any(x.get('id') == recipe['id'] for x in c.recipe.get('linked') or [])
             self.open[self.room(p)] = Cooking(recipe, parent=c if part else None)
-        await self.publish(p)
+            await self.publish(p, page='overview')
 
     def _opened(self, p):
-        r = self._here(p).recipe
-        if self._here(p).step:
-            return self._again(p)
-        said = f"{_name(r['title'])}."
-        serves, takes = r.get('servings'), r.get('total_minutes')
-        facts = [f'It serves {serves:g}' if serves and for_people(r) else '',
-                 f'takes {length(takes)}' if takes else '']
-        if any(facts):
-            facts = ' and '.join(f for f in facts if f)
-            said += f" {facts if facts.startswith('It') else 'It ' + facts}."
-        if parts := [_name(x['title']) for x in r.get('linked') or [] if x.get('id')]:
-            said += f' It also uses the recipe for {listed(parts)}.'
-        said += ' Say next step to begin.' if not p.get('screenless') else ' Say read the ingredients, or next step to begin.'
-        return {'status': 'completed', 'message': said}
+        c = self._here(p)
+        if not p.get('screenless'):
+            return {'status': 'completed', 'message': DONE}
+        return self._again(p) if c.step else {'status': 'completed', 'message': f"{_name(c.recipe['title'])} is open."}
 
     async def _open(self, p, asked, context, origin):
         c = self.cooking(p)
@@ -616,6 +650,8 @@ class Cookbook:
         if linked and found['status'] != 'matched':
             raise NotDone(f"The recipe for {_name(linked[0]['title'])} isn't saved in HomeGuide yet.")
         recipes = found.get('recipes') or []
+        if found['status'] == 'choose' and len(exact := [x for x in recipes if _roots(_name(x['title'])) == _roots(asked.name)]) == 1:
+            found, recipes = {'status': 'matched'}, exact  # "classic lasagne" beside an "easy classic lasagne"
         if asked.number and (found['status'] != 'matched' or not close_enough(asked.name, recipes[0]['title'])):
             raise NotDone('', soft=True)
         if not recipes:
@@ -632,6 +668,8 @@ class Cookbook:
         if not found:
             return {'status': 'completed', 'message': f'There are no recipes{about} in HomeGuide yet.'}
         await self.publish(p, {'list': [{'id': r['id'], 'title': r['title']} for r in found[:60]]})
+        if self._quiet(p, asked):
+            return {'status': 'completed', 'message': f"{len(found)} recipe{'' if len(found) == 1 else 's'}{about}."}
         names, more = [_name(r['title']) for r in found[:MOST_NAMED]], len(found) - MOST_NAMED
         count = f"You have {len(found)} recipe{'' if len(found) == 1 else 's'}{about}: "
         return {'status': 'completed', 'message': count + (', '.join(names) + f', and {more} more.' if more > 0 else listed(names) + '.')}
@@ -640,7 +678,30 @@ class Cookbook:
         if not self.cooking(p):
             raise NotDone(NO_NAME)
         await self.publish(p)
-        return {'status': 'completed', 'message': 'OK.'}
+        return {'status': 'completed', 'message': DONE}
+
+    async def _turn(self, p, page, **more):
+        self._here(p)
+        if p.get('screenless'):
+            raise NotDone('There is no screen here.')
+        await self.publish(p, more or None, page)
+        return {'status': 'completed', 'message': DONE}
+
+    async def _overview(self, p, asked, context, origin):
+        return await self._turn(p, 'overview')
+
+    async def _method(self, p, asked, context, origin):
+        return await self._repeat(p, asked, context, origin) if p.get('screenless') else await self._turn(p, 'method')
+
+    async def _scroll(self, p, asked, context, origin):
+        return await self._turn(p, None, scroll=-1 if (asked.number or 1) < 0 else 1)
+
+    async def _where(self, p, asked, context, origin):
+        c = self._here(p)
+        if p.get('screenless'):
+            return await self._repeat(p, asked, context, origin)
+        await self.publish(p, page='method')
+        return {'status': 'completed', 'message': f'Step {c.step} of {len(c.steps)}.' if c.step else DONE}
 
     async def _close(self, p, asked, context, origin):
         if self._here(p).parent:  # only the part is done
@@ -650,7 +711,7 @@ class Cookbook:
             screen_hold.schedule(p)
         if not p.get('screenless'):
             await self.runtime.publish(p, 'home', {'recipe': None})
-        return {'status': 'completed', 'message': 'OK.'}
+        return {'status': 'completed', 'message': DONE}
 
     def _again(self, p):
         c = self._here(p)
@@ -664,7 +725,7 @@ class Cookbook:
         if not above:
             raise NotDone('This is the only recipe that is open.', soft=bool(asked.name))
         await self._load(p, above.recipe['id'])
-        return self._again(p)
+        return self._opened(p)
 
     async def _heat(self, p, asked, context, origin):
         c = self._here(p)
@@ -688,6 +749,9 @@ class Cookbook:
         lines = [line.strip() for line in (c.recipe.get('notes') or '').split('\n') if line.strip()]
         if not lines:
             return {'status': 'completed', 'message': 'This recipe has no notes.'}
+        await self.publish(p, page='notes')
+        if not asked.number and self._quiet(p, asked):
+            return {'status': 'completed', 'message': DONE}
         if asked.number:
             at = next((i for i, line in enumerate(lines) if re.match(rf'\W*(?:note )?{int(asked.number)}\b[.):]?\s', line, re.I)), None)
             if at is None:
@@ -701,14 +765,15 @@ class Cookbook:
                 left += 1
             else:
                 said.append(line if line[-1:] in '.!?:' else line + '.')
-        await self.publish(p)
         more = '' if not left else ' The rest is on the screen.' if not p.get('screenless') else ' There is more in HomeGuide.'
         return {'status': 'completed', 'message': ' '.join(said) + more}
 
-    async def _go(self, p, step):
+    async def _go(self, p, step, asked):
         c = self._here(p)
         c.step = step
-        await self.publish(p)
+        await self.publish(p, page='method')
+        if self._quiet(p, asked):
+            return {'status': 'completed', 'message': DONE}
         here = c.steps[step - 1]
         new_part = here.get('group') and (step == 1 or c.steps[step - 2].get('group') != here['group'])
         last = ', the last one' if step == len(c.steps) > 1 else ''
@@ -717,36 +782,39 @@ class Cookbook:
     async def _next(self, p, asked, context, origin):
         c = self._here(p)
         if c.step >= len(c.steps):
+            await self.publish(p, page='method')
             return {'status': 'completed', 'message': FINISHED}
-        return await self._go(p, c.step + 1)
+        return await self._go(p, c.step + 1, asked)
 
     async def _previous(self, p, asked, context, origin):
-        return await self._go(p, max(1, self._here(p).step - 1))
+        return await self._go(p, max(1, self._here(p).step - 1), asked)
 
     async def _repeat(self, p, asked, context, origin):
-        return await self._go(p, max(1, self._here(p).step))
+        return await self._go(p, max(1, self._here(p).step), replace(asked, aloud=True))
 
     async def _first(self, p, asked, context, origin):
         self._here(p)
-        return await self._go(p, 1)
+        return await self._go(p, 1, asked)
 
     async def _last(self, p, asked, context, origin):
-        return await self._go(p, len(self._here(p).steps))
+        return await self._go(p, len(self._here(p).steps), asked)
 
     async def _step(self, p, asked, context, origin):
         most = len(self._here(p).steps)
         if not 1 <= int(asked.number) <= most:
             raise NotDone(f"This recipe has {most} step{'' if most == 1 else 's'}.")
-        return await self._go(p, int(asked.number))
+        return await self._go(p, int(asked.number), asked)
 
     async def _ingredients(self, p, asked, context, origin):
         c, said, group = self._here(p), [], ''
+        await self.publish(p, page='ingredients')
+        if self._quiet(p, asked):
+            return {'status': 'completed', 'message': DONE}
         for line in c.recipe['ingredients']:
             if line.get('group') and line['group'] != group:
                 said.append(f"{say(line['group']).rstrip(':.')}:")
             group = line.get('group')
             said.append(say(line['text']).rstrip('.') + '.')
-        await self.publish(p)
         return {'status': 'completed', 'message': ' '.join(said)}
 
     async def _amount(self, p, asked, context, origin):
@@ -778,6 +846,8 @@ class Cookbook:
         if not 0.25 <= to <= 200:
             raise NotDone("I can't change the amounts that far.")
         await self._load(p, c.recipe['id'], None if to == written else to)
+        if self._quiet(p, asked):  # the screen has the new amounts, and that those in the steps are not changed
+            return {'status': 'completed', 'message': DONE}
         if to == written:
             return {'status': 'completed', 'message': 'The amounts are as the recipe has them.'}
         what = f'for {to:g}' if for_people(c.recipe) else f'{to / written:.3g} times the recipe'
@@ -805,4 +875,4 @@ class Cookbook:
         await self.publish(p)
         exact = f"{length(seconds / 60)}" if seconds % 60 == 0 else f'{seconds} seconds'
         ranged = re.search(r'\d\s*(?:[-–—]|to|or)\s*\d', words)
-        return {'status': 'completed', 'message': f'Timer set for {exact}.' + (f' The recipe says {say(words)}.' if ranged else '')}
+        return {'status': 'completed', 'message': f'Timer set for {exact}.' + (f' The recipe says {say(words)}.' if ranged and not self._quiet(p, asked) else '')}

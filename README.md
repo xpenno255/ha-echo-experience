@@ -58,7 +58,7 @@ Only the background changes. Every style keeps the same foreground: cover on the
 - “Set an alarm for 7 AM every weekday.” / “Skip tomorrow’s alarm.” / “Move my alarm to 7:30.” / “Set an alarm for 7 AM in the bedroom.” / “Snooze” when it has just rung.
 - “Put YouTube on.” / “Switch the TV to HDMI 4.” / “Put iPlayer on the living room TV.” / “Pause the TV.” / “Turn the TV down.”
 - “Set the bedroom heating to 18 degrees.” / “Turn the heating up.” / “Boost the hot water.” / “Cancel the hot water boost.”
-- “Open my chilli recipe.” / “Next step.” / “How much cumin?” / “Make it for six.” / “Set a timer for this step.” / “Close the recipe.” (see [Cooking from a recipe](#cooking-from-a-recipe-0350))
+- “Open my chilli recipe.” / “Next step.” / “Read this step out.” / “Show me the ingredients.” / “How much cumin?” / “Make it for six.” / “Set a timer for this step.” / “Close the recipe.” (see [Cooking from a recipe](#cooking-from-a-recipe-0350))
 - Two or three in one: “Turn off the lights and stop the music.” / “Turn off the hall and landing lights.”
 - “Play Absolute Radio.” / “Play Mammoth.” / “Pause the music.” / “Set the music volume to thirty percent.” / “Turn it up.” / “Turn the volume down.” / “Louder.”
 - “Will it rain tomorrow?” / “What is the weather this week?”
@@ -83,7 +83,8 @@ Recipes are saved in HomeGuide (by link or by pasting them) and read from there 
 - **By rule.** Opening, listing, steps, ingredients, amounts, oven and hob settings, servings and the step's timer do not use the language model. “Next” and “go back” alone are for the recipe only while no music plays; “next step” always is. “How do I make …” opens a saved recipe only when it is clearly that dish, and is otherwise an ordinary question.
 - **By the model.** It gets the tool `echo_recipe` once HomeGuide has answered for recipes, and is told while one is open in the room. For a question about the dish it reads the recipe first.
 - **Read aloud.** Measures are spoken in full (“1½ tsp” is “1 and a half teaspoons of”). Where a line gives both, grams are read and cups or pounds are left out.
-- **On the screen.** The view `recipe`. A timer that starts or rings does not cover it. The screen is kept on for 90 minutes after the last use when the profile has a `kiosk_hold`.
+- **Quiet with a screen.** Moving through a recipe changes the page and gives the action sound at most. It is read out when the request has “read”, “say”, “tell” or “repeat” in it; direct questions are answered in words. A room without a screen gets the steps spoken.
+- **On the screen.** The view `recipe`, with the pages Overview, Ingredients, Method and Notes, turned by voice or touch. A timer that starts or rings does not cover it. The screen is kept on for 90 minutes after the last use when the profile has a `kiosk_hold`.
 
 ## Louder and quieter
 

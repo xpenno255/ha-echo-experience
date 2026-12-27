@@ -66,7 +66,7 @@ NOT_DONE = "Sorry, I haven't done that. Could you say it another way?"
 READS = {"echo_weather", "echo_convert", "echo_guide", "search_web", "calculate", "unit_convert", "calendar_day_info",
          "get_weather_forecast", "search_wikipedia"}
 
-LOOKS = {("echo_timer", "status"), ("echo_recipe", "read"), ("echo_recipe", "amount"), ("echo_recipe", "ingredients"), ("echo_recipe", "times"), ("echo_recipe", "heat"), ("echo_recipe", "notes")}
+LOOKS = {("echo_timer", "status"), ("echo_recipe", "read"), ("echo_recipe", "amount"), ("echo_recipe", "ingredients"), ("echo_recipe", "times"), ("echo_recipe", "heat"), ("echo_recipe", "notes"), ("echo_recipe", "overview"), ("echo_recipe", "method")}
 
 
 class Unreachable(Exception):

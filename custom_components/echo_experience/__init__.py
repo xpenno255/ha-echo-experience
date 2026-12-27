@@ -1098,7 +1098,7 @@ class Experience:
 
     async def execute(self,p,action,args,context=None,origin=None,*,pilot_repeat=False,pilot_music=None,recipe_step=False):
         if action=='recipe':
-            try:return await self.cookbook.from_args(p,args,context,origin)
+            try:return await self.cookbook.from_args(p,args,context,origin,user_said())
             except RecipeNotDone as err:
                 if args.get('operation')=='read':raise ValueError('No recipe is open. Answer from what you know.') from err
                 raise Offline(str(err)) from err
@@ -1365,9 +1365,9 @@ def recipe_tool(runtime,p):
     return ActionTool(runtime,p,'echo_recipe',
         'The recipes saved at home, and the one that is open in this room. open needs name, only for a saved recipe. While cooking: read gives the whole '
         'recipe, for a question about it ("can I use butter instead", "what temperature"); amount needs name, the ingredient; step and servings need '
-        'number; heat gives the oven or hob setting; notes reads the notes of the recipe; back returns from a linked recipe to the one it is for; timer starts one for the time in this step. list may have an ingredient in name. Answer with the message when there is one. For a new '
+        'number; heat gives the oven or hob setting; overview, ingredients, method and notes turn to that page of it; repeat reads the step out; back returns from a linked recipe to the one it is for; timer starts one for the time in this step. list may have an ingredient in name. Answer with the message when there is one. For a new '
         'recipe idea use search_web.',
-        {vol.Required('operation'):vol.In(RECIPE_OPERATIONS),vol.Optional('name'):str,vol.Optional('number'):vol.All(vol.Coerce(float),vol.Range(min=0.25,max=200))})
+        {vol.Required('operation'):vol.In([o for o in RECIPE_OPERATIONS if o not in ('where','scroll')]),vol.Optional('name'):str,vol.Optional('number'):vol.All(vol.Coerce(float),vol.Range(min=0.25,max=200))})
 
 class ExperienceAPI(llm.API):
     def __init__(self,hass,runtime):

@@ -247,7 +247,7 @@ let ambient=new sandbox.Card();ambient.config={device:'kitchen',ambient:true};am
   c.startDrag();c.dragging=Date.now()-11000;c.render();eq(builds,3,'a drag with no reported end does not freeze the card');
   // Scroll position: kept for the same page, dropped for a new answer or another view.
   c.data={profile:{},timers:[],recipe:{id:1,title:'Soup',ingredients:[],steps:[{text:'a'},{text:'b'}],times:[],servings_text:'',step:1,used:0}};c._hass={states:{}};c.view='recipe';c.result={timestamp:1,view:'recipe'};c.render();
-  nodes=[{className:'recipe-list',scrollTop:80,scrollLeft:0}];c.data.recipe.step=2;c.result={timestamp:2,view:'recipe'};c.render();eq(nodes[0].scrollTop,80,'the ingredients stay put when the step changes');
+  nodes=[{className:'recipe-page is-ingredients',scrollTop:80,scrollLeft:0}];c.recipePage='ingredients';c.render();nodes[0].scrollTop=80;c.data.recipe.step=2;c.result={timestamp:2,view:'recipe'};c.render();eq(nodes[0].scrollTop,80,'the ingredients stay put when the step changes');
   c.data=undefined;nodes=[];
   c.view='answer';c.result={timestamp:1};c.render();nodes=[{className:'view-body',scrollTop:0,scrollLeft:0},{className:'answer-scroll',scrollTop:200,scrollLeft:0}];
   c.render();eq(nodes[1].scrollTop,200,'an update keeps the reading position');eq(nodes[0].scrollTop,0);
@@ -259,17 +259,27 @@ let ambient=new sandbox.Card();ambient.config={device:'kitchen',ambient:true};am
    ingredients:[{group:'',text:'800g tomatoes'},{group:'Top',text:'<b>cream</b>'}],steps:[{group:'',text:'Chop.'},{group:'',text:'Simmer for 20-25 minutes.'},{group:'',text:'Serve.'}]};
   const cook=(view='recipe',over={})=>{const c=new sandbox.Card();c.config={device:'kitchen'};c.render=()=>{};c.refresh=()=>{};c.view=view;c.touched=Date.now();c.sent=[];
    c.data={profile:{kiosk_hold:'switch.hold'},timers:[],ringing:[],recipe:{...recipe,...over}};c._hass={states:{'switch.hold':{state:'on'}},callWS:async m=>{c.sent.push(m);return {};}};return c;};
-  let h=cook().recipe();ok(h.includes('Soup &lt;i&gt;x&lt;/i&gt;')&&h.includes('&lt;b&gt;cream&lt;/b&gt;')&&!h.includes('<b>cream'),'a recipe is escaped');
-  ok(h.includes('1 h 35 min')&&h.includes('First</b> Chop.')&&h.includes('Start cooking'),'before the first step');ok(/data-do="recipe:previous"[^>]*disabled/.test(h),'nothing before the first step');
-  h=cook('recipe',{step:2,times:['20-25 minutes']}).recipe();ok(h.includes('Step 2 of 3')&&h.includes('data-do="recipe:timer:1"')&&h.includes('Then</b> Serve.'),'a step with its timer and what is next');
-  h=cook('recipe',{step:3,servings:6}).recipe();ok(/data-do="recipe:next"[^>]*disabled/.test(h)&&h.includes('last step')&&h.includes('written for 4'),'the last step, and other servings');
-  h=cook('recipe',{step:2,oven:['180°C'],heat:[{kind:'oven',text:'180°C <i>'}],parent:'Big & Good',ingredients:[{group:'',text:'2 tbsp seasoning',recipe:{id:7,title:'Seasoning'}},{group:'',text:'bread',recipe:{title:'Bread',url:'x'}}]}).recipe();
-  ok(h.includes('oven 180°C')&&h.includes('180°C &lt;i&gt;'),'the temperature');ok(h.includes('data-do="recipe:open:7"')&&!h.includes('recipe:open:undefined'),'an ingredient opens its own saved recipe');
-  ok(cook('recipe',{notes:'One <b>\n\nTwo'}).recipe().includes('<p>One &lt;b&gt;</p><p>Two</p>')&&!h.includes('recipe-notes'),'the notes');
-  ok(h.includes('data-do="recipe:back"')&&h.includes('Big &amp; Good')&&!h.includes('recipe:close'),'back to the recipe it is for');
-  ok(!cook('recipe',{servings:null,written_for:null}).recipe().includes('recipe:servings'),'no servings to change');
-  const c=cook();await c.click('recipe:servings:5');await c.click('recipe:open:7');await c.click('recipe:next');
-  eq(JSON.stringify(c.sent.map(m=>[m.action,m.args])),JSON.stringify([['recipe',{operation:'servings',number:5}],['recipe',{operation:'open',id:7}],['recipe',{operation:'next'}]]),'what the buttons send');
+  const page=(at,over={})=>{const c=cook('recipe',over);c.recipePage=at;return c.recipe();};
+  let h=page('overview',{prep:20,cook:75,image:'https://x/a.jpg',linked:[{id:7,title:'Sea & Salt'}],steps:[{text:'a',heat:[{kind:'oven',text:'180°C <i>'}]},{text:'b',heat:[{kind:'oven',text:'180°C <i>'},{kind:'hob',text:'low heat'}]}]});
+  ok(h.includes('Soup &lt;i&gt;x&lt;/i&gt;')&&!h.includes('Soup <i>'),'a recipe is escaped');ok(h.includes('20 min')&&h.includes('1 h 15 min')&&h.includes('1 h 35 min')&&h.includes('Serves 4'),'times and servings at a glance');
+  ok(h.includes('180°C &lt;i&gt; <small>step 1, 2</small>')&&h.includes('low heat <small>step 2</small>'),'each temperature once, with its steps');ok(h.includes('src="https://x/a.jpg"')&&h.includes('data-do="recipe:open:7"')&&h.includes('Start cooking'),'the picture, what it uses, and the start');
+  ok(!page('overview',{image:'http://x/a.jpg'}).includes('<img')&&!page('overview',{image:'javascript:1'}).includes('<img'),'only a picture that may be loaded');
+  h=page('ingredients',{ingredients:[{group:'Top',text:'900g <b>cream</b>'},{group:'Top',text:'1 1/2 tsp salt'},{group:'',text:'2 tbsp seasoning',recipe:{id:7,title:'Seasoning'}},{group:'',text:'bread',recipe:{title:'Bread',url:'x'}}]});
+  ok(h.includes('<b>900g</b> &lt;b&gt;cream&lt;/b&gt;')&&h.includes('<b>1 1/2 tsp</b> salt')&&h.split('class="part"').length===2,'amounts stand out, a part is named once');
+  ok(h.includes('data-do="recipe:open:7"')&&!h.includes('recipe:open:undefined'),'an ingredient opens its own saved recipe');ok(h.includes('recipe:servings:5')&&!page('ingredients',{servings:null,written_for:null}).includes('recipe:servings'),'servings only when they are known');
+  h=page('method');ok(h.includes('3 steps')&&/data-do="recipe:previous"[^>]*disabled/.test(h)&&!h.includes('is-now'),'before the first step');
+  h=page('method',{step:2,steps:[{text:'a'},{text:'<b>',times:['20-25 minutes'],heat:[{kind:'inside',text:'75°C'}]},{text:'c'}]});
+  ok(h.includes('Step 2 of 3')&&h.includes('data-do="recipe:timer:1:2"')&&h.includes('75°C inside')&&h.includes('&lt;b&gt;')&&h.split('is-now').length===2&&h.split('is-done').length===2,'every step, with its timer and heat, and where one is');
+  h=page('method',{step:3,servings:6});ok(/data-do="recipe:next"[^>]*disabled/.test(h)&&h.includes('still for 4'),'the last step, and other servings');ok(!page('method',{step:1}).includes('still for'),'no warning for the written servings');
+  ok(page('notes',{notes:'One <b>\n\nTwo'}).includes('<p>One &lt;b&gt;</p><p>Two</p>')&&!page('notes').includes('recipe-page:notes')&&page('notes').includes('is-overview'),'the notes, and no page for them without any');
+  h=page('method',{parent:'Big & Good'});ok(h.includes('data-do="recipe:back"')&&h.includes('Big &amp; Good')&&!h.includes('recipe:close'),'back to the recipe it is for');
+  {const c=cook();ok(c.serves({servings:12,written_for:12,servings_text:'12 slices'})==='Makes 12 slices'&&c.serves({servings:24,written_for:12,servings_text:'12 slices'})==='2 × the recipe'&&c.serves({servings:6,written_for:4,servings_text:'4 servings'})==='Serves 6','loaves and people');
+   const send=(payload,r=recipe)=>c.receive({device:'kitchen',result:{view:'recipe',timestamp:Date.now()/1000,payload:{...payload,recipe:r}},recipe:r});
+   send({page:'method'});eq(c.recipeAt,'method','the voice turns the page');send({});eq(c.recipeAt,'method','and it stays');await c.click('recipe-page:ingredients');eq(c.recipeAt,'ingredients');eq(c.sent.length,0,'a touch on a page sends nothing');
+   send({});eq(c.recipeAt,'ingredients','an update leaves the page');send({},{...recipe,id:2,page:'overview'});eq(c.recipeAt,'overview','another recipe starts at its overview');
+   const el={scrollTop:0,clientHeight:500};c.shadowRoot.querySelector=()=>el;send({scroll:1});eq(el.scrollTop,400,'scrolled by voice');}
+  const c=cook();await c.click('recipe:servings:5');await c.click('recipe:open:7');await c.click('recipe:next');await c.click('recipe:timer:1:3');
+  eq(JSON.stringify(c.sent.map(m=>[m.action,m.args])),JSON.stringify([['recipe',{operation:'servings',number:5}],['recipe',{operation:'open',id:7}],['recipe',{operation:'next'}],['recipe',{operation:'timer',number:1,step:3}]]),'what the buttons send');
   // A timer that starts or rings leaves the recipe on the screen; asking for the timers shows them.
   c.receive({device:'kitchen',result:{view:'timers',timestamp:Date.now()/1000,payload:{}},timers:[{id:'t'}],timer_event:{event_type:'started'}});eq(c.view,'recipe','a timer starts over a recipe');
   c.receive({device:'kitchen',timers:[],ringing:[{id:'t'}],timer_event:{event_type:'finished'}});eq(c.view,'recipe','a timer rings over a recipe');
