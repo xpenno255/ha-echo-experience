@@ -1,5 +1,22 @@
 # Changes
 
+## 0.35.0 - Cooking from a recipe
+
+- "Open my chilli recipe": opens a recipe saved in HomeGuide, in any room. "What recipes do I have?" and "what recipes do we have with chicken?" list them. When two fit, both are named.
+- While it is open: "next step", "go back a step", "go to step four", "repeat that", "read the ingredients", "how much cumin?", "do I need any garlic?", "how long does it take?". These are answered from the recipe as it is saved, without the language model.
+- "Make it for six", "double it": the ingredients are worked out again. The amounts inside the steps stay as written, and that is said.
+- "Set a timer for this step" takes the time from the step, the shorter end of "20 to 25 minutes".
+- "What temperature should the oven be?", "what heat should it be on?": the oven or hob setting of the step, or the one that still holds. The screen shows it with the step.
+- "Read the notes", "what does note two say?": the notes of the website. They are on the screen under the ingredients, and are used for questions such as "can I freeze it?".
+- Amounts are in metric, as HomeGuide gives them.
+- A recipe that uses another one: "how do I make the taco seasoning?" or a touch on the ingredient opens it, and "back to the chilli" or closing it returns to the step that was left.
+- Other questions about the dish, such as "can I use turkey instead of beef?", go to the language model with the recipe.
+- A room with a screen shows the ingredients beside the current step, with buttons for the steps, the servings and the step's timers. It stays on for an hour and a half after it was last used, and other pages return to it. "Close the recipe" ends it. Recipes are also under More.
+- Needs a HomeGuide that has the recipe store. With an older one nothing changes, except that asking for a saved recipe says so.
+- "Turn it up" with no music playing could be taken for the heating by the language model. It now asks for the thing to be named.
+- A device is matched to its ESPHome entry in the way that keeps working from Home Assistant 2027.10.
+- Restart Core after installing.
+
 ## 0.34.0 - TV apps and inputs, and alarms that repeat
 
 - "Put YouTube on", "switch the TV to HDMI 4", "put iPlayer on the living room TV": opens an app or an input. A TV that is off is turned on first. The TV's own list decides what there is, and what it does not have is said. A SHIELD on the TV is woken with its input.

@@ -72,6 +72,7 @@ SENTENCES = {
     "echo_timer": _timer,
     "echo_alarm": _message,
     "echo_heating": _message,
+    "echo_recipe": _message,
     "echo_power": _accepted,
     "echo_tv": _accepted,
     "echo_lights": _accepted,

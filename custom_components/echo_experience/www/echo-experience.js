@@ -48,11 +48,11 @@ const dismissNativeAlert = async (doc=document) => {
   return !alertPresent(doc);
 };
 // Regions that scroll by themselves. Every update rebuilds the page, so their position is carried over by hand.
-const scrollers = '.view-body,.answer-card,.answer-q,.answer-scroll,.sources,.timer-grid,.timer-strip,.hour-list';
+const scrollers = '.view-body,.recipe-list,.recipe-step,.answer-card,.answer-q,.answer-scroll,.sources,.timer-grid,.timer-strip,.hour-list';
 // A drag whose end was never reported stops holding updates back after this long without movement.
 const DRAG_STALE = 10000;
 const routes = [['home','Home','home-outline'],['music','Music','music'],['weather','Weather','weather-partly-cloudy'],['guide','HomeGuide','book-open-page-variant-outline','Guide'],['controls','Controls','tune-variant']];
-const moreRoutes = [['timers','Timers','timer-outline'],['answer','Conversions','calculator-variant-outline']];
+const moreRoutes = [['timers','Timers','timer-outline'],['answer','Conversions','calculator-variant-outline'],['recipe','Recipes','chef-hat']];
 const STYLES = ['wash','colour','bleed'];
 // Only same-origin paths (HA's media proxy) or https artwork are ever placed in the page.
 const safeUrl = u => typeof u==='string'&&((u.startsWith('/')&&!u.startsWith('//'))||u.startsWith('https://'));
@@ -77,6 +77,8 @@ const shortName = (name,prefix) => {const rest=prefix&&name.startsWith(prefix+' 
 const commonPrefix = names => {if(names.length<2)return '';const first=names[0].split(' ')[0];return names.every(n=>n.split(' ')[0]===first&&n.split(' ').length>1)?first:'';};
 
 const IDLE_RETURN_MS=120000,GUIDE_RETURN_MS=300000;
+// Anything else shown while cooking gives way to the recipe again; an untouched recipe itself is over after this long.
+const COOKING_RETURN_MS=30000,COOKING_MS=5400000;
 
 class EchoExperienceCard extends HTMLElement {
   constructor(){super();this.attachShadow({mode:'open'});this.view='home';this.data=null;this.error='';this.busy=false;this.touched=0;this._generation=0;this.palettes=new Map();this.failedArt=new Set();}
@@ -130,6 +132,7 @@ class EchoExperienceCard extends HTMLElement {
       const data=await this._hass.callWS({type:'echo_experience/state',device:this.config.device,forecast:false});
       this.data=data;if(this.linkError){if(this.error===this.linkError)this.error='';this.linkError='';}
       if(initial && !this.config.ambient && data.result && Date.now()/1000-data.result.timestamp<300){this.view=data.result.view;this.result=data.result;}
+      else if(initial && !this.config.ambient && this.cooking())this.view='recipe';
       this.syncPlayback();
       this.render();
       if(this.config.ambient)return;
@@ -143,13 +146,16 @@ class EchoExperienceCard extends HTMLElement {
     if(event.timers && this.data)this.data.timers=event.timers;
     if(event.ringing && this.data)this.data.ringing=event.ringing;
     if(event.dismiss)return this.dismiss(event.dismiss);
-    if(event.result){this.result=event.result;this.view=event.result.view;
+    if('recipe' in event && this.data)this.data.recipe=event.recipe;
+    // A timer started or stopped while cooking shows in the strip above the recipe, which stays.
+    const stays=this.view==='recipe'&&this.data?.recipe;
+    if(event.result&&!(stays&&event.result.view==='timers'&&!event.result.payload?.asked)){this.result=event.result;this.view=event.result.view;
       if(event.result.payload?.player && this.data)this.data.music_player=event.result.payload.player;
       if(this.view==='music')this.autoMusic=true;
       if(this.view==='weather')this.refresh();
     }
-    if(event.timer_event?.event_type==='started' && !['guide','weather'].includes(this.view))this.view='timers';
-    if(event.timer_event?.event_type==='finished' && this.view!=='guide')this.view='timers';
+    if(event.timer_event?.event_type==='started' && !['guide','weather'].includes(this.view)&&!stays)this.view='timers';
+    if(event.timer_event?.event_type==='finished' && this.view!=='guide'&&!stays)this.view='timers';
     this.render();
   }
   hostsSatellite(){return hostsSatellite(this.ownerDocument||document,this.data?.profile?.satellite);}
@@ -188,6 +194,7 @@ class EchoExperienceCard extends HTMLElement {
     this.checkRinging();
     const back=this.idleReturn();if(back){this.view=back;this.render();}
   }
+  cooking(now=Date.now()){const c=this.data?.recipe;return !!c&&now-Math.max(this.touched,c.used*1000)<COOKING_MS;}
   // Since the Kiosk screensaver only dims this dashboard (no separate ambient page covers it), every view but
   // home finds its own way back once idle. A pinned guide (Kiosk hold on) stays until Done; timers stay while a
   // timer runs or rings; music stays while it plays. Returns the view to show, or null to stay.
@@ -199,8 +206,9 @@ class EchoExperienceCard extends HTMLElement {
     // Hold mode is also on while music plays (the integration keeps the screen bright); that is not a pinned guide.
     const held=this.data?.profile?.kiosk_hold&&this._hass?.states[this.data.profile.kiosk_hold]?.state==='on';
     const musicHold=playing&&this.data?.profile?.hold_while_music!==false;
-    const pinned=held&&(this.ownsHold||timersLive||!musicHold);
-    const wait={answer:IDLE_RETURN_MS,weather:IDLE_RETURN_MS,controls:IDLE_RETURN_MS,timers:IDLE_RETURN_MS,music:IDLE_RETURN_MS,guide:GUIDE_RETURN_MS}[this.view];
+    const pinned=held&&(this.ownsHold||!this.cooking(now)&&(timersLive||!musicHold));
+    const wait={answer:IDLE_RETURN_MS,weather:IDLE_RETURN_MS,controls:IDLE_RETURN_MS,timers:IDLE_RETURN_MS,music:IDLE_RETURN_MS,guide:GUIDE_RETURN_MS,recipe:IDLE_RETURN_MS}[this.view];
+    if(this.cooking(now)){if(this.view==='recipe'||this.view==='guide'&&pinned||this.view==='timers'&&(this.data?.ringing||[]).length)return null;return idle>(this.view==='guide'?GUIDE_RETURN_MS:COOKING_RETURN_MS)?'recipe':null;}
     if(wait===undefined||idle<=wait)return null;
     if(this.view==='guide'&&pinned)return null;
     if(this.view==='timers'&&timersLive)return null;
@@ -219,7 +227,7 @@ class EchoExperienceCard extends HTMLElement {
     this.touched=Date.now();this.error='';
     return this._hass.callService(domain,service,data).catch(err=>{this.error=err.message||'That change could not be made';this.render();});
   }
-  go(view){if(this.config.ambient)return;if(view!=='guide'&&this.ownsHold){this._hass.callService('switch','turn_off',{entity_id:this.data.profile.kiosk_hold}).catch(err=>{this.error=err.message;this.render();});this.ownsHold=false;}this.menuOpen=false;this.musicControls=false;this.touched=Date.now();this.view=view;this.error='';this.render();if(view==='weather')this.refresh();}
+  go(view){if(this.config.ambient)return;if(view!=='guide'&&this.ownsHold){this._hass.callService('switch','turn_off',{entity_id:this.data.profile.kiosk_hold}).catch(err=>{this.error=err.message;this.render();});this.ownsHold=false;}this.menuOpen=false;this.musicControls=false;this.touched=Date.now();this.view=view;this.error='';this.render();if(view==='weather')this.refresh();if(view==='recipe'&&!this.data?.recipe)this.action('recipe',{operation:'list'});}
   shortDate(date=new Date()){return date.toLocaleDateString('en-GB',{weekday:'short',day:'numeric',month:'short'}).replace(/,/g,'').toUpperCase();}
   button(label,action,content,cls='',attrs=''){return `<button class="${cls}" data-do="${esc(action)}" aria-label="${esc(label)}"${attrs?' '+attrs:''}>${content||esc(label)}</button>`;}
   head(title,sub='',actions=''){return `<header class="view-head"><div class="titles"><h1>${esc(title)}</h1>${sub?`<p class="sub">${esc(sub)}</p>`:''}</div><div class="head-actions">${actions}<span class="head-clock" data-clock>${clock(new Date())}</span></div></header>`;}
@@ -295,6 +303,22 @@ class EchoExperienceCard extends HTMLElement {
       <section class="wx-hours" aria-labelledby="wx-hours"><div class="wx-label"><h2 id="wx-hours">${period==='tomorrow'?'Tomorrow, hour by hour':'Next few hours'}</h2><p class="wx-key"><i></i>Chance of rain, 0 to 100%</p></div>${hours.length?`<ol class="hour-list">${hours.map(h=>{const r=rain(h.precipitation_probability);return `<li class="hour" title="${esc(`${clock(new Date(h.datetime))}: ${condition(h.condition).replace(/^./,x=>x.toUpperCase())}, ${deg(h.temperature)}, ${r==null?'rain chance unknown':r+'% chance of rain'}`)}"><span class="h-time">${clock(new Date(h.datetime))}</span>${icon(weatherIcon(h.condition))}<span class="visually-hidden">${esc(condition(h.condition))}</span><strong>${deg(h.temperature)}</strong><span class="rain-col" aria-hidden="true"><i style="height:${r??0}%"></i></span><small><span class="visually-hidden">Chance of rain </span>${r==null?'—':r+'%'}</small></li>`;}).join('')}</ol>`:`<p class="muted">${f.hourly_error?'The hourly forecast is unavailable.':'No hourly forecast for this period.'}</p>`}</section>
       <section class="wx-days" aria-labelledby="wx-days"><h2 id="wx-days">Next ${days.length||''} days</h2>${days.length?`<ol class="day-list">${days.map(d=>{const dt=new Date(d.datetime),r=rain(d.precipitation_probability);return `<li class="day"><b class="d-name">${dt.toDateString()===new Date().toDateString()?'Today':dt.toLocaleDateString('en-GB',{weekday:'short'})}</b>${icon(weatherIcon(d.condition))}<span class="d-cond">${esc(condition(d.condition))}</span><span class="d-temps"><strong><span class="visually-hidden">High </span>${deg(d.temperature)}</strong>${d.templow!=null?`<small><span class="visually-hidden">Low </span>${deg(d.templow)}</small>`:''}</span>${r==null?'':`<span class="d-rain">${icon('water-outline')}<span class="visually-hidden">Chance of rain </span>${r}%</span>`}</li>`;}).join('')}</ol>`:`<p class="muted">${f.daily_error?'The daily forecast is unavailable.':'No daily forecast.'}</p>`}</section>
     </div>`;
+  }
+  // ---- Recipes -----------------------------------------------------------------------------------------------------
+  // The step being cooked is large enough to read from the hob; the amounts stay beside it. Every control has a phrase.
+  recipe(){const r=this.data.recipe;if(!r||this.result?.view==='recipe'&&this.result.payload?.list)return this.recipeList();
+    const n=r.steps.length,now=r.steps[r.step-1],after=r.steps[r.step],amount=r.servings&&r.written_for,by=amount&&r.written_for<=2?r.written_for/2:1,shown=v=>String(+Number(v).toFixed(2));
+    const time=m=>m>=60?`${Math.floor(m/60)} h${m%60?` ${m%60} min`:''}`:`${m} min`;
+    const sub=[r.minutes?time(r.minutes):'',r.oven?.length?`oven ${r.oven[0]}`:'',amount&&r.servings!==r.written_for?`written for ${r.servings_text.replace(/^\W*(serves|servings?|makes|yields?)\b\W*/i,'')||shown(r.written_for)}`:amount&&/[a-z]/i.test(r.servings_text)?r.servings_text:''].filter(Boolean).join(' · ');
+    const actions=`${amount?`<div class="serves" role="group" aria-label="Servings">${this.button('Fewer servings',`recipe:servings:${r.servings-by}`,icon('minus'),'pill-btn',r.servings-by<=0?'disabled':'')}<b>${icon('account-group-outline')}${shown(r.servings)}</b>${this.button('More servings',`recipe:servings:${r.servings+by}`,icon('plus'),'pill-btn')}</div>`:''}${r.parent?this.button(`Back to ${r.parent}`,'recipe:back',`${icon('chevron-left')}<span>${esc(r.parent)}</span>`,'pill-btn to-parent'):this.button('Close recipe','recipe:close',`${icon('close')}<span>Close</span>`,'pill-btn')}`;
+    let part='';const ingredients=r.ingredients.map(i=>{const head=i.group&&i.group!==part?`<li class="part">${esc(i.group)}</li>`:'';part=i.group;return `${head}<li>${i.recipe?.id?this.button(`Open ${i.recipe.title}`,`recipe:open:${i.recipe.id}`,`<span>${esc(i.text)}</span>${icon('chevron-right')}`,'part-of'):esc(i.text)}</li>`;}).join('');
+    return `${this.head(r.title,sub,actions)}<div class="view-body cooking"><section class="recipe-list" aria-labelledby="recipe-ingredients"><h2 id="recipe-ingredients">Ingredients</h2><ul>${ingredients}</ul>${r.notes?`<h2 class="recipe-notes">Notes</h2>${r.notes.split('\n').filter(l=>l.trim()).map(l=>`<p>${esc(l)}</p>`).join('')}`:''}</section>
+      <section class="recipe-now"><div class="recipe-step at-${r.step}"><p class="step-count">${now?`Step ${r.step} of ${n}${now.group?` · ${esc(now.group)}`:''}`:`${n} step${n===1?'':'s'}`}${(r.heat||[]).map(h=>`<span class="step-heat">${icon(h.kind==='hob'?'gas-burner':h.kind==='oven'?'stove':'thermometer')}${esc(h.kind==='inside'?`${h.text} inside`:h.text)}</span>`).join('')}</p>${now?`<p class="step-text${now.text.length>260?' is-long':''}">${esc(now.text)}</p>`:this.hint('Alexa, next step')}${now&&r.times.length?`<div class="step-times">${r.times.map((t,i)=>this.button(`Start a timer for ${t}`,`recipe:timer:${i+1}`,`${icon('timer-outline')}<span>${esc(t)}</span>`,'pill-btn')).join('')}</div>`:''}${after?`<p class="step-after"><span><b>${now?'Then':'First'}</b> ${esc(after.text)}</span></p>`:now?'<p class="step-after"><b>This is the last step.</b></p>':''}</div>
+      <div class="step-buttons">${this.button('Previous step','recipe:previous',`${icon('chevron-left')}<span>Back</span>`,'',r.step<2?'disabled':'')}${this.button(now?'Next step':'Start cooking','recipe:next',`<span>${now?'Next step':'Start'}</span>${icon('chevron-right')}`,'primary',r.step>=n?'disabled':'')}</div></section></div>`;
+  }
+  recipeList(){const list=this.result?.view==='recipe'?this.result.payload?.list:null;
+    const open=this.data.recipe;
+    return `${this.head('Recipes',list?`${list.length} in HomeGuide`:'',open?this.button(`Back to ${open.title}`,'recipe:show',`${icon('chevron-left')}<span>${esc(open.title)}</span>`,'pill-btn'):'')}<div class="view-body">${list?.length?`<ul class="recipe-tiles">${list.map(r=>`<li>${this.button(`Open ${r.title}`,`recipe:open:${r.id}`,`${icon('silverware-fork-knife')}<span>${esc(r.title)}</span>`)}</li>`).join('')}</ul>`:`<div class="empty">${icon('chef-hat')}<p>${this.busy?'Looking up your recipes…':'Save recipes in HomeGuide to cook from them here.'}</p></div>`}${list?.length?this.hint(`Alexa, open the ${list[0].title} recipe`):''}</div>`;
   }
   // ---- HomeGuide ---------------------------------------------------------------------------------------------------
   guide(){const appliances=this._hass.states['sensor.homeguide_library']?.attributes?.appliances||[];const p=this.result?.view==='guide'?this.result.payload||{}:{};const a=appliances.find(a=>a.id===p.appliance_id);const results=p.guide?.results||[];
@@ -374,12 +398,13 @@ class EchoExperienceCard extends HTMLElement {
     const fe=this.shadowRoot.activeElement,focused=fe?.matches?.(':focus-visible')?fe.dataset?.do:null;
     const data=this.data;
     const ambient=!!this.config.ambient,view=ambient?'home':this.view;
-    const menu=this.menuOpen&&!ambient?`<div class="touch-menu" role="dialog" aria-label="More"><div class="panel-title">More ${this.button('Close','menu',icon('close'),'quiet')}</div>${moreRoutes.map(([v,n,i])=>this.button(n,`view:${v}`,`${icon(i)}<span>${n}</span>`,view===v?'selected':'')).join('')}${view==='music'?this.button('Speaker and search','playback',`${icon('speaker')}<span>Speaker and search</span>`):''}</div>`:'';
+    const menu=this.menuOpen&&!ambient?`<div class="touch-menu" role="dialog" aria-label="More"><div class="panel-title">More ${this.button('Close','menu',icon('close'),'quiet')}</div>${moreRoutes.filter(([v])=>v!=='recipe'||data?.recipe||this._hass?.states['sensor.homeguide_library']).map(([v,n,i])=>this.button(n,`view:${v}`,`${icon(i)}<span>${n}</span>`,view===v?'selected':'')).join('')}${view==='music'?this.button('Speaker and search','playback',`${icon('speaker')}<span>Speaker and search</span>`):''}</div>`:'';
     // Reading position survives an update of the same page; another view or a new answer starts at the top.
-    const page=`${view}:${this.result?.timestamp||''}`;
+    // The ingredients stay where they were scrolled to from one step to the next; the step itself starts at its top.
+    const page=view==='recipe'&&data?.recipe?`recipe:${data.recipe.id}`:`${view}:${this.result?.timestamp||''}`;
     const scrolled=this.page===page?[...this.shadowRoot.querySelectorAll(scrollers)].map((el,i)=>[i,el.className,el.scrollTop,el.scrollLeft]).filter(([,,top,left])=>top||left):[];
     this.page=page;
-    this.shadowRoot.innerHTML=`<style>${styles}</style><ha-card><div class="shell view-${esc(view)} style-${this.musicStyle}${ambient?' ambient':''}">${data&&view==='music'?this.musicBackdrop():''}${this.error?`<div class="error" role="alert">${esc(this.error)} ${this.button('Dismiss error','dismiss-error',icon('close'))}</div>`:''}${data&&!ambient?this.timerStrip():''}<main>${!data?'<div class="empty"><p>Connecting to your Echo…</p></div>':({home:()=>this.home(),timers:()=>this.timers(),music:()=>this.music(),weather:()=>this.weather(),guide:()=>this.guide(),answer:()=>this.answer(),controls:()=>this.controls()}[view]||(()=>this.home()))()}</main>${!ambient?this.nav(view):''}${menu}${this.busy?'<div class="working" role="status">Working…</div>':''}</div></ha-card>`;
+    this.shadowRoot.innerHTML=`<style>${styles}</style><ha-card><div class="shell view-${esc(view)} style-${this.musicStyle}${ambient?' ambient':''}">${data&&view==='music'?this.musicBackdrop():''}${this.error?`<div class="error" role="alert">${esc(this.error)} ${this.button('Dismiss error','dismiss-error',icon('close'))}</div>`:''}${data&&!ambient?this.timerStrip():''}<main>${!data?'<div class="empty"><p>Connecting to your Echo…</p></div>':({home:()=>this.home(),timers:()=>this.timers(),music:()=>this.music(),weather:()=>this.weather(),guide:()=>this.guide(),recipe:()=>this.recipe(),answer:()=>this.answer(),controls:()=>this.controls()}[view]||(()=>this.home()))()}</main>${!ambient?this.nav(view):''}${menu}${this.busy?'<div class="working" role="status">Working…</div>':''}</div></ha-card>`;
     if(scrolled.length){const now=[...this.shadowRoot.querySelectorAll(scrollers)];for(const [i,name,top,left] of scrolled){const el=now[i]?.className===name?now[i]:now.find(x=>x.className===name);if(el){el.scrollTop=top;el.scrollLeft=left;}}}
     this.shadowRoot.querySelectorAll('[data-do]').forEach(b=>b.onclick=()=>this.click(b.dataset.do));
     // Artwork that fails to load is remembered (bounded) and replaced by the fallback on the next render.
@@ -415,6 +440,7 @@ class EchoExperienceCard extends HTMLElement {
     if(type==='menu'){this.menuOpen=!this.menuOpen;this.render();return;}if(type==='playback'){this.menuOpen=false;this.musicControls=!this.musicControls;this.render();return;}if(type==='view')return this.go(action);
     if(type==='music'){this.touched=Date.now();if(action==='shuffle')return this.action('music',{action:'shuffle',shuffle:!this._hass.states[this.activePlayer]?.attributes?.shuffle});return this.action('music',{action});}
     if(type==='timer')return this.action('timer',{operation:action,timer_id:id});
+    if(type==='recipe')return this.action('recipe',{operation:action,...(id===undefined?{}:action==='open'?{id:Number(id)}:{number:Number(id)})});
     if(type==='light')return this.toggleLight(action);
     if(type==='heat')return this.stepClimate(action,Number(id));
     if(type==='info'){if(!(this.data?.profile?.controls||[]).includes(action))return;this.dispatchEvent(new CustomEvent('hass-more-info',{detail:{entityId:action},bubbles:true,composed:true}));return;}
@@ -538,6 +564,22 @@ input,select{border:1px solid #ffffff2a;background:#1B3542;border-radius:12px;pa
 .day{display:grid;grid-template-columns:auto 1fr;grid-template-areas:"name name" "icon temps" "cond cond" "rain rain";align-items:center;gap:4px 10px;padding:14px 16px;border-radius:16px;background:var(--tile);min-width:0}
 .d-name{grid-area:name;font-size:18px}.day>ha-icon{grid-area:icon;--mdc-icon-size:36px}.d-temps{grid-area:temps;display:flex;align-items:baseline;gap:8px;justify-content:flex-end}.d-temps strong{font-size:27px;font-weight:500}.d-temps small{font-size:19px;color:var(--muted)}
 .d-cond{grid-area:cond;font-size:15px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-transform:capitalize}.d-rain{grid-area:rain;display:flex;align-items:center;gap:5px;font-size:15px;color:var(--muted)}.d-rain ha-icon{--mdc-icon-size:16px;color:var(--rain)}
+/* recipes */
+.cooking{display:grid;grid-template-columns:minmax(260px,1fr) minmax(0,1.75fr);gap:22px;overflow:hidden}
+.recipe-list{overflow:auto;overscroll-behavior:contain;padding:18px 22px;border-radius:22px;border:1px solid var(--line)}.recipe-list h2{font-size:19px;font-weight:600;margin-bottom:6px}
+.recipe-list li{padding:9px 0;border-top:1px solid var(--line);font-size:19px;line-height:1.3;overflow-wrap:anywhere}.recipe-list li.part{color:var(--amber);font-weight:600;padding-top:16px}
+.recipe-list h2.recipe-notes{margin-top:22px}.recipe-list p{padding:6px 0;font-size:17px;line-height:1.4;color:var(--muted);overflow-wrap:anywhere}
+.recipe-now{display:flex;flex-direction:column;gap:14px;min-height:0;min-width:0}
+.recipe-step{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:22px 28px;border-radius:22px;background:#26465499;display:flex;flex-direction:column;gap:14px}
+.step-count{font-size:19px;color:var(--amber);font-weight:600;display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}.step-heat{display:inline-flex;align-items:center;gap:6px;padding:4px 12px;border-radius:999px;background:#F0C07526;font-size:18px}
+.part-of{width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;text-align:left;font-size:19px;line-height:1.3;min-height:44px;color:var(--cool)}.to-parent span{max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.step-text{font-size:clamp(24px,2.9vw,34px);line-height:1.34;overflow-wrap:anywhere}.step-text.is-long{font-size:clamp(21px,2.3vw,27px)}
+.step-times{display:flex;flex-wrap:wrap;gap:10px}.step-after{margin-top:auto;padding-top:12px;border-top:1px solid var(--line);color:var(--muted);font-size:18px;line-height:1.4;flex:0 0 auto}
+.step-after span{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.step-after b{color:var(--ink)}.step-buttons{display:grid;grid-template-columns:1fr 2fr;gap:12px}
+.step-buttons button{min-height:64px;border-radius:18px;font-size:22px;display:flex;align-items:center;justify-content:center;gap:8px}.step-buttons .primary{background:var(--amber);color:var(--amber-ink);font-weight:600}.step-buttons button:disabled{opacity:.4}
+.serves{display:flex;align-items:center;gap:8px}.serves b{display:flex;align-items:center;gap:6px;font-size:21px;min-width:58px;justify-content:center}.serves button:disabled{opacity:.4}
+.recipe-tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:14px;padding-bottom:16px}.recipe-tiles button{width:100%;min-height:96px;border-radius:20px;padding:16px 18px;display:flex;align-items:center;gap:14px;font-size:20px;text-align:left;line-height:1.25}
+@media (max-width:760px){.cooking{grid-template-columns:1fr;overflow:auto}.recipe-list,.recipe-step{overflow:visible}}
 /* homeguide */
 .guide{display:flex;flex-direction:column}
 .appliance-grid{flex:1;min-height:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));grid-auto-rows:minmax(150px,1fr);gap:16px}

@@ -43,6 +43,15 @@ WATER_FOR = re.compile(
     rf'(?:i|we) (?:need|want) (?P<need>[a-z0-9 -]+) of hot water)')
 END = re.compile(rf'{_LEAD}(?:(?:cancel|stop|end|turn off|switch off) (?:the )?(?:(?:hot )?water )?boost|(?:turn|switch) (?:the )?(?:(?:hot )?water )?boost off)')
 
+# "Turn it up" with no music playing was once taken for the heating by the language model (27 December 2026).
+OF_WHAT = 'Say what to turn up or down, like the music or the heating.'
+_BARE = re.compile(r"(?:alexa,? )?(?:(?:can|could|would) you )?(?:please )?(?:(?:turn|put) (?:it|that|this) (?:back )?(?:up|down)|(?:turn|put) (?:up|down)|(?:up|down))(?: (?:a (?:bit|little|lot|touch)|again|more|some more|please|now|bit|a bit more|a little more))*")
+
+
+def of_what(said):
+    """Whether it is a "turn it up" that names nothing."""
+    return bool(_BARE.fullmatch(' '.join((said or '').casefold().split()).strip(' .!?,')))
+
 
 @dataclass(frozen=True)
 class Heat:

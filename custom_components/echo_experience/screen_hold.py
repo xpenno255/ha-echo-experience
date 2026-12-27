@@ -1,4 +1,4 @@
-"""Keep an Echo awake on its dashboard while one of its timers runs or rings, or while its music plays.
+"""Keep an Echo awake on its dashboard while one of its timers runs or rings, a recipe is open on it, or its music plays.
 
 Kiosk's Hold mode switch (profile `kiosk_hold`) pins the dashboard and blocks the screensaver. The integration turns
 it on while a profile has a running timer, a ringing alarm or (unless `hold_while_music` is false) music playing on
@@ -44,8 +44,12 @@ class ScreenHold:
         if not p.get('hold_while_music',True):return False
         return getattr(self.hass.states.get(self.runtime.playback_target(p)),'state',None)=='playing'
 
+    def cooking(self,p):
+        cookbook=getattr(self.runtime,'cookbook',None)
+        return bool(cookbook and cookbook.bright(p))
+
     def wanted(self,p):
-        return any(t['is_active'] for t in self.runtime.timers(p)) or bool(self.runtime.ringing_timers(p)) or self.music_playing(p)
+        return any(t['is_active'] for t in self.runtime.timers(p)) or bool(self.runtime.ringing_timers(p)) or self.music_playing(p) or self.cooking(p)
 
     async def async_start(self):
         self.owned=set((await self.store.async_load() or {}).get('owned',[]))

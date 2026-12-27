@@ -4,7 +4,7 @@ from contextvars import ContextVar
 import math
 import re
 
-VIEWS = ('home','timers','music','weather','guide','answer','controls')
+VIEWS = ('home','timers','music','weather','guide','answer','controls','recipe')
 # Music background per Echo, chosen in the integration options and stored there keyed by profile id.
 MUSIC_STYLES = ('wash','colour','bleed')
 DEFAULT_MUSIC_STYLE = 'wash'

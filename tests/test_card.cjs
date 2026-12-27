@@ -246,10 +246,41 @@ let ambient=new sandbox.Card();ambient.config={device:'kitchen',ambient:true};am
   listeners.pointerup();await new Promise(r=>setTimeout(r,5));eq(builds,2,'one update follows the release');eq(Object.keys(listeners).length,0,'release listeners are removed');
   c.startDrag();c.dragging=Date.now()-11000;c.render();eq(builds,3,'a drag with no reported end does not freeze the card');
   // Scroll position: kept for the same page, dropped for a new answer or another view.
+  c.data={profile:{},timers:[],recipe:{id:1,title:'Soup',ingredients:[],steps:[{text:'a'},{text:'b'}],times:[],servings_text:'',step:1,used:0}};c._hass={states:{}};c.view='recipe';c.result={timestamp:1,view:'recipe'};c.render();
+  nodes=[{className:'recipe-list',scrollTop:80,scrollLeft:0}];c.data.recipe.step=2;c.result={timestamp:2,view:'recipe'};c.render();eq(nodes[0].scrollTop,80,'the ingredients stay put when the step changes');
+  c.data=undefined;nodes=[];
   c.view='answer';c.result={timestamp:1};c.render();nodes=[{className:'view-body',scrollTop:0,scrollLeft:0},{className:'answer-scroll',scrollTop:200,scrollLeft:0}];
   c.render();eq(nodes[1].scrollTop,200,'an update keeps the reading position');eq(nodes[0].scrollTop,0);
   c.result={timestamp:2};c.render();eq(nodes[1].scrollTop,0,'a new answer starts at the top');
   nodes[1].scrollTop=90;c.view='guide';c.render();eq(nodes[1].scrollTop,0,'another view starts at the top');
   delete sandbox.window.addEventListener;delete sandbox.window.removeEventListener;}
+ {// ---- Recipes ----
+  const recipe={id:1,title:'Soup <i>x</i>',servings:4,written_for:4,servings_text:'Serves 4',minutes:95,step:0,times:[],used:Date.now()/1000,
+   ingredients:[{group:'',text:'800g tomatoes'},{group:'Top',text:'<b>cream</b>'}],steps:[{group:'',text:'Chop.'},{group:'',text:'Simmer for 20-25 minutes.'},{group:'',text:'Serve.'}]};
+  const cook=(view='recipe',over={})=>{const c=new sandbox.Card();c.config={device:'kitchen'};c.render=()=>{};c.refresh=()=>{};c.view=view;c.touched=Date.now();c.sent=[];
+   c.data={profile:{kiosk_hold:'switch.hold'},timers:[],ringing:[],recipe:{...recipe,...over}};c._hass={states:{'switch.hold':{state:'on'}},callWS:async m=>{c.sent.push(m);return {};}};return c;};
+  let h=cook().recipe();ok(h.includes('Soup &lt;i&gt;x&lt;/i&gt;')&&h.includes('&lt;b&gt;cream&lt;/b&gt;')&&!h.includes('<b>cream'),'a recipe is escaped');
+  ok(h.includes('1 h 35 min')&&h.includes('First</b> Chop.')&&h.includes('Start cooking'),'before the first step');ok(/data-do="recipe:previous"[^>]*disabled/.test(h),'nothing before the first step');
+  h=cook('recipe',{step:2,times:['20-25 minutes']}).recipe();ok(h.includes('Step 2 of 3')&&h.includes('data-do="recipe:timer:1"')&&h.includes('Then</b> Serve.'),'a step with its timer and what is next');
+  h=cook('recipe',{step:3,servings:6}).recipe();ok(/data-do="recipe:next"[^>]*disabled/.test(h)&&h.includes('last step')&&h.includes('written for 4'),'the last step, and other servings');
+  h=cook('recipe',{step:2,oven:['180°C'],heat:[{kind:'oven',text:'180°C <i>'}],parent:'Big & Good',ingredients:[{group:'',text:'2 tbsp seasoning',recipe:{id:7,title:'Seasoning'}},{group:'',text:'bread',recipe:{title:'Bread',url:'x'}}]}).recipe();
+  ok(h.includes('oven 180°C')&&h.includes('180°C &lt;i&gt;'),'the temperature');ok(h.includes('data-do="recipe:open:7"')&&!h.includes('recipe:open:undefined'),'an ingredient opens its own saved recipe');
+  ok(cook('recipe',{notes:'One <b>\n\nTwo'}).recipe().includes('<p>One &lt;b&gt;</p><p>Two</p>')&&!h.includes('recipe-notes'),'the notes');
+  ok(h.includes('data-do="recipe:back"')&&h.includes('Big &amp; Good')&&!h.includes('recipe:close'),'back to the recipe it is for');
+  ok(!cook('recipe',{servings:null,written_for:null}).recipe().includes('recipe:servings'),'no servings to change');
+  const c=cook();await c.click('recipe:servings:5');await c.click('recipe:open:7');await c.click('recipe:next');
+  eq(JSON.stringify(c.sent.map(m=>[m.action,m.args])),JSON.stringify([['recipe',{operation:'servings',number:5}],['recipe',{operation:'open',id:7}],['recipe',{operation:'next'}]]),'what the buttons send');
+  // A timer that starts or rings leaves the recipe on the screen; asking for the timers shows them.
+  c.receive({device:'kitchen',result:{view:'timers',timestamp:Date.now()/1000,payload:{}},timers:[{id:'t'}],timer_event:{event_type:'started'}});eq(c.view,'recipe','a timer starts over a recipe');
+  c.receive({device:'kitchen',timers:[],ringing:[{id:'t'}],timer_event:{event_type:'finished'}});eq(c.view,'recipe','a timer rings over a recipe');
+  c.receive({device:'kitchen',result:{view:'timers',timestamp:Date.now()/1000,payload:{asked:true}}});eq(c.view,'timers','the timers were asked for');
+  c.receive({device:'kitchen',result:{view:'recipe',timestamp:Date.now()/1000,payload:{recipe:{...recipe,step:1}}},recipe:{...recipe,step:1}});eq(c.view,'recipe');eq(c.data.recipe.step,1);
+  c.receive({device:'kitchen',result:{view:'recipe',timestamp:Date.now()/1000,payload:{list:[{id:9,title:'Stew'}]}},recipe:{...recipe,step:1}});
+  h=c.recipe();ok(h.includes('data-do="recipe:open:9"')&&h.includes('data-do="recipe:show"'),'a choice is shown over an open recipe, with a way back');
+  c.receive({device:'kitchen',result:{view:'home',timestamp:Date.now()/1000,payload:{recipe:null}},recipe:null});eq(c.view,'home');eq(c.data.recipe,null,'closed');
+  const idle=(view,age,over={},hold)=>{const c=cook(view,over);c.touched=Date.now()-age;c.ownsHold=!!hold;return c.idleReturn();};
+  eq(idle('recipe',60*60e3),null,'a recipe stays for an hour');eq(idle('answer',20e3),null,'an answer can be read');eq(idle('answer',40e3),'recipe','an answer gives way to the recipe');
+  eq(idle('timers',40e3),'recipe','timers too');eq(idle('guide',6*60e3),'recipe','a guide is not pinned by the hold of the recipe');eq(idle('guide',6*60e3,{},true),null,'a pinned guide is');
+  eq(idle('recipe',3*3600e3,{used:Date.now()/1000-3*3600}),'home','an untouched recipe is over');}
  console.log(`${56+added} frontend behaviour assertions passed`);
 })().catch(err=>{console.error(err);process.exit(1);});

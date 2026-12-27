@@ -52,6 +52,10 @@ async def decide(runtime, turn, user_input):
     if runtime.holds and (speech := await runtime.holds._hold_voice(request)) is not None:
         turn.route = "lighting_hold"
         return speech
+    cookbook = getattr(runtime, "cookbook", None)
+    if cookbook and (speech := await cookbook.answer(profile, text, user_input.context, turn.acts)) is not None:
+        turn.route = "recipe"
+        return brief.reply(speech)
     pilot = runtime.pilot_for(profile)
     if pilot:
         with everywhere():

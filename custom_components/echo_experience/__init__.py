@@ -26,6 +26,7 @@ from .music_fallback import resolve_with_fallback
 from .music_backend import MusicBackend
 from .albums import album_args, resolve_latest
 from .ducking import DuckingManager
+from .recipes import Cookbook, NotDone as RecipeNotDone, OPERATIONS as RECIPE_OPERATIONS
 from .core import validate_profiles, route_profile, convert, VIEWS, normalize_timer_name, match_timers, timer_words, spoken_seconds, apply_profile_options, identity, identities, match_identity, satellites, device_ids, runtime_overrides, input_satellites, volume_level, forecast_brief, not_now, DEFAULT_VOLUME_MAX, VOICE_AGENTS, part_number
 from . import frontend, dashboard, native
 from .stop_route import StopRoute, PLAYING
@@ -50,6 +51,9 @@ EVENT='echo_experience_update'
 # A finished alarm keeps sounding until dismissed; forget it after this long if the display never reports.
 RINGING_TTL=3600
 _LOGGER=logging.getLogger(__name__)
+
+# A reply about the recipe reaches the display as an answer within this time of the recipe being shown.
+RECIPE_SPOKEN=15
 
 async def async_setup(hass, config):
     for command in (ws_state, ws_subscribe, ws_action, ws_resolve, ws_kitchen_nlu):websocket_api.async_register_command(hass,command)
@@ -191,6 +195,7 @@ class Experience:
         # Rooms set up by hand, {area: settings}, and what finds the devices of all of them.
         self.rooms={}
         self.router=None
+        self.cookbook=Cookbook(hass,self)
 
     def profile(self,slug):
         return next((p for p in self.profiles if p['id']==slug),None)
@@ -346,7 +351,7 @@ class Experience:
         return {'profile':p,'hold_rooms':{k:v['light'] for k,v in self.holds.rooms.items()} if self.holds else {},'timers':self.timers(p),'ringing':self.ringing_timers(p),'result':self.results.get(p['id']),
                 **({'nlu':pilot.status()} if pilot else {}),
                 **({'kitchen_nlu':pilot.status()} if pilot is self.pilot else {}),
-                'music_player':self.music_players.get(p['id'],p['music_player']),
+                'music_player':self.music_players.get(p['id'],p['music_player']),'recipe':self.cookbook.state(p),
                 'forecast':self.forecasts.get(p['weather']),'runtime':self.runtime_info(p)}
 
     def refresh_display(self,p):
@@ -358,6 +363,7 @@ class Experience:
         self.results[p['id']]=result
         # Store first so a new/reloaded dashboard can recover the requested view.
         event={'device':p['id'],'result':result}
+        if 'recipe' in result['payload']:event['recipe']=result['payload']['recipe']
         if view=='timers' and p.get('listeners'):
             event.update(timers=self.timers(p),ringing=self.ringing_timers(p))
             if self.screen_hold:self.screen_hold.schedule(p)
@@ -514,6 +520,8 @@ class Experience:
         if self.profile(p['id'])!=p:return
         names={(n or '').split('__')[-1] for n in tool_names}
         recent=self.results.get(p['id'])
+        # The step that was just read out is on the screen already, and stays there instead of the same words as an answer.
+        if recent and (recent['view']=='recipe' or 'recipe' in recent['payload']) and time.time()-recent['timestamp']<RECIPE_SPOKEN:return
         if recent and time.time()-recent['timestamp']<90 and names.intersection({'query_home_documents','echo_guide','echo_convert','echo_weather','echo_music','echo_show','echo_timer'}):
             updated={**recent,'payload':{**recent['payload'],'speech':speech or '','question':question or ''}}
             self.results[p['id']]=updated
@@ -1088,11 +1096,17 @@ class Experience:
             service=await lighting.apply(self.hass,area,rule,light,action,args.get('brightness_pct'),context,check_route)
             return {'status':'request_accepted','entity_id':light,'service':service}
 
-    async def execute(self,p,action,args,context=None,origin=None,*,pilot_repeat=False,pilot_music=None):
+    async def execute(self,p,action,args,context=None,origin=None,*,pilot_repeat=False,pilot_music=None,recipe_step=False):
+        if action=='recipe':
+            try:return await self.cookbook.from_args(p,args,context,origin)
+            except RecipeNotDone as err:
+                if args.get('operation')=='read':raise ValueError('No recipe is open. Answer from what you know.') from err
+                raise Offline(str(err)) from err
         if action=='heating':
             asked=heating.request(user_said())
             if not isinstance(asked,heating.Heat):
                 if not_now(user_said()):raise ValueError(NOT_NOW_SAID)
+                if heating.of_what(user_said()):raise Offline(heating.OF_WHAT)
                 room=assist.name(str(args.get('room') or '')).removesuffix(' heating') or None
                 if (args.get('temperature') is None)==(args.get('change') is None):raise ValueError('Say a temperature, like set the heating to 20 degrees.')
                 asked=heating.Heat(self.said_room(p,origin,room),args.get('temperature'),args.get('change') or 0.0)
@@ -1121,7 +1135,7 @@ class Experience:
         if action=='show':
             if p.get('screenless'):raise ValueError('This satellite has no screen')
             if args.get('view') not in VIEWS:raise ValueError('Unknown view')
-            return await self.publish(p,args['view'])
+            return await self.publish(p,args['view'],{'asked':True})
         if action=='timer':
             manager=self.timer_manager()
             if not manager:raise ValueError('Timer manager unavailable')
@@ -1140,7 +1154,7 @@ class Experience:
                     # Only the pilot can supply this keyword, never a model or card argument.
                     pilot=self.pilot_for(p)
                     if not pilot or not pilot.consume_repeat(p,origin,seconds):raise ValueError(NO_LENGTH)
-                elif said and not states_a_length(said):raise ValueError(NO_LENGTH)
+                elif said and not recipe_step and not states_a_length(said):raise ValueError(NO_LENGTH)
                 before=set(manager.timers)
                 hours,remainder=divmod(seconds,3600)
                 minutes,secs=divmod(remainder,60)
@@ -1347,6 +1361,14 @@ def heating_tool(runtime,p):
         {vol.Optional('temperature'):vol.All(vol.Coerce(float),vol.Range(min=1,max=40)),
          vol.Optional('change'):vol.All(vol.Coerce(float),vol.Range(min=-5,max=5)),vol.Optional('room'):str})
 
+def recipe_tool(runtime,p):
+    return ActionTool(runtime,p,'echo_recipe',
+        'The recipes saved at home, and the one that is open in this room. open needs name, only for a saved recipe. While cooking: read gives the whole '
+        'recipe, for a question about it ("can I use butter instead", "what temperature"); amount needs name, the ingredient; step and servings need '
+        'number; heat gives the oven or hob setting; notes reads the notes of the recipe; back returns from a linked recipe to the one it is for; timer starts one for the time in this step. list may have an ingredient in name. Answer with the message when there is one. For a new '
+        'recipe idea use search_web.',
+        {vol.Required('operation'):vol.In(RECIPE_OPERATIONS),vol.Optional('name'):str,vol.Optional('number'):vol.All(vol.Coerce(float),vol.Range(min=0.25,max=200))})
+
 class ExperienceAPI(llm.API):
     def __init__(self,hass,runtime):
         super().__init__(hass=hass,id=DOMAIN,name='Echo Experience')
@@ -1390,6 +1412,7 @@ class ExperienceAPI(llm.API):
                     'Turn a TV or Christmas lights (Xmas lights, Christmas tree lights, Xmas tree lights) on or off. '
                     'Use for local and named TVs. The spoken request supplies the action and target. No arguments. Never for questions.',{}))
             if self.runtime.televisions:tools.append(tv_tool(self.runtime,p))
+            if (cookbook:=getattr(self.runtime,'cookbook',None)) and cookbook.offered():tools.append(recipe_tool(self.runtime,p))
             try:heated=bool(heating.zones(self.hass,async_should_expose))
             except Exception:  # costs the heating only, never this Echo's other tools
                 _LOGGER.debug('Could not look for heating',exc_info=True)
@@ -1485,7 +1508,7 @@ async def ws_subscribe(hass,connection,msg):
     connection.subscriptions[msg['id']]=hass.bus.async_listen(EVENT,event)
     connection.send_result(msg['id'])
 
-@websocket_api.websocket_command({vol.Required('type'):'echo_experience/action',vol.Required('device'):str,vol.Required('action'):vol.In(['weather','music','convert','show','timer','lighting_hold']),vol.Optional('args',default={}):dict})
+@websocket_api.websocket_command({vol.Required('type'):'echo_experience/action',vol.Required('device'):str,vol.Required('action'):vol.In(['weather','music','convert','show','timer','lighting_hold','recipe']),vol.Optional('args',default={}):dict})
 @websocket_api.async_response
 async def ws_action(hass,connection,msg):
     try:

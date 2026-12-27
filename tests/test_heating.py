@@ -62,6 +62,10 @@ class WordsTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(request(text), asked)
 
+    def test_turning_up_nothing_in_particular(self):
+        for text, bare in {'Turn it up.': True, 'Alexa, turn that down a bit please': True, 'Turn it up more': True, "It's cold in here": False, 'Turn the heating up': False, 'Make it warmer': False, '': False}.items():
+            self.assertEqual(heating.of_what(text), bare, text)
+
     def test_something_else(self):
         for text in ('Is the heating on?', 'What is the heating set to?', "Don't turn the heating up", 'Set the volume to 20',
                      'Set the study to 20', 'Turn it up', 'Set the lights to 20 percent', 'Turn on the hot water', 'Give me a cup of hot water', 'Turn on the hot water for the bath', 'Is the hot water boost on?', 'Set a timer for 20 minutes',

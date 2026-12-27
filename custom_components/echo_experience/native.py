@@ -94,7 +94,9 @@ def node_name(hass, ident):
     try:
         from homeassistant.helpers import device_registry as dr
         device = dr.async_get(hass).async_get(ident['device_id'])
-        for entry_id in getattr(device, 'config_entries', ()) or ():
+        # A device has one entry since Core 2026.10; before that it was a set of them.
+        one = getattr(device, 'config_entry_id', None)
+        for entry_id in (one,) if one else getattr(device, 'config_entries', ()) or ():
             entry = hass.config_entries.async_get_entry(entry_id)
             if entry is None or entry.domain != 'esphome':
                 continue

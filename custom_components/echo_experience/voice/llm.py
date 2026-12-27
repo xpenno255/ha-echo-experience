@@ -47,9 +47,9 @@ NUDGE = ("Do not call any more tools. Answer now, in one or two short sentences,
 CLAIM = re.compile(
     r"\bI(?:['\u2019]ve| have|['\u2019]ll| will)(?: now| just| also)? (?:set|updated?|changed?|moved?|skip(?:ped)?|cancel(?:l?ed)?|add(?:ed)?|"
     r"turn(?:ed)?|switch(?:ed)?|start(?:ed)?|stop(?:ped)?|paused?|resumed?|boost(?:ed)?|put|adjust(?:ed)?|removed?|deleted?|scheduled?|"
-    r"open(?:ed)?|play(?:ed)?|dim(?:med)?|increased?|decreased?|raised?|lower(?:ed)?|call|noted?|made a note|remember(?:ed)?)\b|"
+    r"open(?:ed)?|play(?:ed)?|dim(?:med)?|increased?|decreased?|raised?|lower(?:ed)?|call|noted?|made a note|remember(?:ed)?|closed?|scaled?|doubled?|halved?)\b|"
     r"\bI (?:won['\u2019]t|will not) (?:set|ring)\b|"
-    r"\bI(?: just| now| also)? (?:set|updated|changed|moved|skipped|cancell?ed|added|turned|switched|started|stopped|paused|resumed|boosted|adjusted|removed|snoozed|opened|dimmed) (?!.*\b(?:earlier|ago|yesterday|last)\b)|"
+    r"\bI(?: just| now| also)? (?:set|updated|changed|moved|skipped|cancell?ed|added|turned|switched|started|stopped|paused|resumed|boosted|adjusted|removed|snoozed|opened|dimmed|closed|scaled|doubled|halved) (?!.*\b(?:earlier|ago|yesterday|last)\b)|"
     r"\bI(?:['\u2019]ve| have) snoozed\b|^\W*(?:all )?done\b\W*$|"
     r"\byour (?:\w+ ){0,2}(?:alarm|timer|reminder)s? (?:is|are|has been|have been) (?:now )?(?:set|moved|changed|cancell?ed|snoozed|updated|skipped)\b|"
     r"\b(?:the|your) (?:[\w']+ ){0,3}(?:alarm|timer|lights?|heating|tv|television|music|volume|boost) (?:has|have) been (?:now )?(?:turned|switched|set|moved|changed|cancell?ed|updated|skipped|snoozed|paused|stopped|started|resumed|adjusted|dimmed|boosted|muted)\b", re.I)
@@ -65,6 +65,8 @@ NOT_DONE = "Sorry, I haven't done that. Could you say it another way?"
 # Tools that only look. Everything else may change the house and is sent once, by the owner.
 READS = {"echo_weather", "echo_convert", "echo_guide", "search_web", "calculate", "unit_convert", "calendar_day_info",
          "get_weather_forecast", "search_wikipedia"}
+
+LOOKS = {("echo_timer", "status"), ("echo_recipe", "read"), ("echo_recipe", "amount"), ("echo_recipe", "ingredients"), ("echo_recipe", "times"), ("echo_recipe", "heat"), ("echo_recipe", "notes")}
 
 
 class Unreachable(Exception):
@@ -321,8 +323,8 @@ def _outcome(turn):
 
 
 class Brain:
-    def __init__(self, hass, owner):
-        self.hass, self.owner, self.client = hass, owner, Client(hass)
+    def __init__(self, hass, owner, cookbook=None):
+        self.hass, self.owner, self.client, self.cookbook = hass, owner, Client(hass), cookbook
 
     async def answer(self, agent_id, turn, request, log, settings, *, stream):
         """What to say. Everything done on the way is in the chat log and in the turn's claims."""
@@ -351,6 +353,9 @@ class Brain:
         prompt = template.Template(settings.prompt, self.hass).async_render(
             {"ha_name": self.hass.config.location_name, "exposed_entities": rows, "current_device_id": turn.acts,
              "user_input": request, "skills": []}, parse_result=False)
+        # At the very end, so that the model has the rest of the prompt ready whether or not someone is cooking.
+        if self.cookbook and (note := self.cookbook.note(turn.profile)):
+            prompt = f"{str(prompt).rstrip()}\n{note}"
         log.content[0] = conversation.SystemContent(content=str(prompt))
         # The words as the rules left them (no wake word, a mishearing put right), for the model and for the tools,
         # which read what was said from here.
@@ -483,7 +488,7 @@ class Brain:
             return result
 
         try:
-            if name.split("__")[-1] in READS or (name == "echo_timer" and call.tool_args.get("operation") == "status"):
+            if name.split("__")[-1] in READS or (name, call.tool_args.get("operation")) in LOOKS:
                 result = await work()
             else:
                 result = await self.owner.send(turn, name, work)

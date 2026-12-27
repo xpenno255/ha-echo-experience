@@ -58,6 +58,7 @@ Only the background changes. Every style keeps the same foreground: cover on the
 - “Set an alarm for 7 AM every weekday.” / “Skip tomorrow’s alarm.” / “Move my alarm to 7:30.” / “Set an alarm for 7 AM in the bedroom.” / “Snooze” when it has just rung.
 - “Put YouTube on.” / “Switch the TV to HDMI 4.” / “Put iPlayer on the living room TV.” / “Pause the TV.” / “Turn the TV down.”
 - “Set the bedroom heating to 18 degrees.” / “Turn the heating up.” / “Boost the hot water.” / “Cancel the hot water boost.”
+- “Open my chilli recipe.” / “Next step.” / “How much cumin?” / “Make it for six.” / “Set a timer for this step.” / “Close the recipe.” (see [Cooking from a recipe](#cooking-from-a-recipe-0350))
 - Two or three in one: “Turn off the lights and stop the music.” / “Turn off the hall and landing lights.”
 - “Play Absolute Radio.” / “Play Mammoth.” / “Pause the music.” / “Set the music volume to thirty percent.” / “Turn it up.” / “Turn the volume down.” / “Louder.”
 - “Will it rain tomorrow?” / “What is the weather this week?”
@@ -72,6 +73,17 @@ Playback on the profile's selected speaker switches an idle home screen to large
 The Kitchen Echo routes music exclusively to Kitchen Sonos Group (`media_player.kitchen_sonos_group_ma`). The Echo itself remains the speech and timer-alarm output and displays Sonos artwork and playback metadata. The group contains the two Play:5s bonded as Kitchen Sonos, Dining Room Sonos (Play:1), and Move Sonos (Move 2). Other Echo profiles can have their own configured music targets; a configured default is restored on integration/Core restart. Voice requests naming a configured speaker override the current selection. Generic device controls use Home Assistant's existing entity permissions and more-info dialogs.
 
 See [CONVERSIONS.md](CONVERSIONS.md) for supported units, the distance-conversion fix, upstream release review and HACS findings.
+
+## Cooking from a recipe (0.35.0)
+
+Recipes are saved in HomeGuide (by link or by pasting them) and read from there through its Home Assistant integration; nothing has to be set up here.
+
+- **One recipe per room.** Any Echo in the room can go on with the open recipe. It ends with “close the recipe”, when another is opened, or four hours after it was last used. A restart of Home Assistant forgets it.
+- **Linked recipes.** HomeGuide knows which recipes use another one. Opening the other one keeps the first at its step and servings; “back to …” and “close the recipe” return to it.
+- **By rule.** Opening, listing, steps, ingredients, amounts, oven and hob settings, servings and the step's timer do not use the language model. “Next” and “go back” alone are for the recipe only while no music plays; “next step” always is. “How do I make …” opens a saved recipe only when it is clearly that dish, and is otherwise an ordinary question.
+- **By the model.** It gets the tool `echo_recipe` once HomeGuide has answered for recipes, and is told while one is open in the room. For a question about the dish it reads the recipe first.
+- **Read aloud.** Measures are spoken in full (“1½ tsp” is “1 and a half teaspoons of”). Where a line gives both, grams are read and cups or pounds are left out.
+- **On the screen.** The view `recipe`. A timer that starts or rings does not cover it. The screen is kept on for 90 minutes after the last use when the profile has a `kiosk_hold`.
 
 ## Louder and quieter
 

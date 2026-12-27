@@ -31,7 +31,7 @@ class EchoAssistant(conversation.ConversationEntity):
         self.runtime = runtime
         self._attr_unique_id = f"{entry.entry_id}_assistant"
         self.owner = Owner(runtime.hass)
-        self.brain = llm.Brain(runtime.hass, self.owner)
+        self.brain = llm.Brain(runtime.hass, self.owner, getattr(runtime, "cookbook", None))
         self.replies = runtime.hass.data.setdefault("echo_experience_replies", Replies(runtime.hass))
         self.trace = Trace(runtime.hass)
         self.latest = {}
