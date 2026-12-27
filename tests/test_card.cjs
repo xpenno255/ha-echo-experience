@@ -240,7 +240,8 @@ let ambient=new sandbox.Card();ambient.config={device:'kitchen',ambient:true};am
  {// The volume slider is not rebuilt under a finger, and the held update follows once it is let go.
   const listeners={};sandbox.window.addEventListener=(e,f)=>{listeners[e]=f;};sandbox.window.removeEventListener=e=>{delete listeners[e];};
   const c=new sandbox.Card();c.config={device:'kitchen'};c.fit=()=>{};let builds=0,nodes=[];
-  c.shadowRoot={activeElement:null,querySelectorAll:q=>q.startsWith('.view-body')?nodes:[],querySelector:()=>null,getElementById:()=>null,set innerHTML(v){builds++;nodes=nodes.map(n=>({className:n.className,scrollTop:0,scrollLeft:0}));}};
+  let frames=0,ready;const frame={isConnected:true,updateComplete:{then:f=>{ready=f;}},set innerHTML(v){builds++;nodes=nodes.map(n=>({className:n.className,scrollTop:0,scrollLeft:0}));}};
+  c.shadowRoot={activeElement:null,querySelectorAll:q=>q.startsWith('.view-body')?nodes:[],querySelector:q=>q==='ha-card'?frame:null,getElementById:()=>null,set innerHTML(v){frames++;}};
   c.render();eq(builds,1,'an update draws');
   c.startDrag();c.render();c.render();eq(builds,1,'updates wait during a drag');
   listeners.pointerup();await new Promise(r=>setTimeout(r,5));eq(builds,2,'one update follows the release');eq(Object.keys(listeners).length,0,'release listeners are removed');
@@ -248,6 +249,8 @@ let ambient=new sandbox.Card();ambient.config={device:'kitchen',ambient:true};am
   // Scroll position: kept for the same page, dropped for a new answer or another view.
   c.data={profile:{},timers:[],recipe:{id:1,title:'Soup',ingredients:[],steps:[{text:'a'},{text:'b'}],times:[],servings_text:'',step:1,used:0}};c._hass={states:{}};c.view='recipe';c.result={timestamp:1,view:'recipe'};c.render();
   nodes=[{className:'recipe-page is-ingredients',scrollTop:80,scrollLeft:0}];c.recipePage='ingredients';c.render();nodes[0].scrollTop=80;c.data.recipe.step=2;c.result={timestamp:2,view:'recipe'};c.render();eq(nodes[0].scrollTop,80,'the ingredients stay put when the step changes');
+  eq(frames,1,'the frame is made once: a new one shows nothing at first, and what is not shown cannot be scrolled');
+  {const now={offsetTop:300,closest:()=>nodes[0]};c.recipePage='method';nodes=[{className:'recipe-page is-method',scrollTop:0,scrollLeft:0}];const find=c.shadowRoot.querySelector;c.shadowRoot.querySelector=q=>q==='.recipe-step.is-now'?now:find(q);c.render();eq(nodes[0].scrollTop,290,'the step being cooked is at the top');nodes[0].scrollTop=0;ready();eq(nodes[0].scrollTop,290,'also when the frame was only just made');nodes[0].scrollTop=120;c.render();eq(nodes[0].scrollTop,120,'and is not pulled back while one reads on');}
   c.data=undefined;nodes=[];
   c.view='answer';c.result={timestamp:1};c.render();nodes=[{className:'view-body',scrollTop:0,scrollLeft:0},{className:'answer-scroll',scrollTop:200,scrollLeft:0}];
   c.render();eq(nodes[1].scrollTop,200,'an update keeps the reading position');eq(nodes[0].scrollTop,0);

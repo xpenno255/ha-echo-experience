@@ -1,5 +1,12 @@
 # Changes
 
+## 0.36.1 - The step being cooked is at the top
+
+- "Next step" marked the step but did not bring it to the top, and any page that had been scrolled went back to its start at every update. This was so on all scrolling pages, not only recipes.
+- "Start cooking" is beside the page buttons, where it is always in view.
+- The recipe's Overview and Ingredients fit more on an Echo Show 8: times in one row, slightly closer lines.
+- Restart Core after installing, and reload the display.
+
 ## 0.36.0 - A recipe has its own pages, and is quiet
 
 - With a screen in the room, a recipe is no longer read out unless you ask. "Open my chilli recipe", "next step", "go to step three", "make it for six" and "show me the ingredients" change the screen, with the short action sound at most.
