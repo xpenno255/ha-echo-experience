@@ -1,5 +1,12 @@
 # Changes
 
+## 0.36.4 - A TV that was off shows what was asked for sooner
+
+- Home Assistant looks for a TV that is off only once in ten seconds or more, so an app or input could wait that long after the TV was ready. A TV switched on by voice is now looked for all the time until it answers (LG and Samsung, for up to 30 seconds).
+- An LG is told what to show as soon as it answers. If it misses that, or goes back to its home screen, it is told again. Before, a request missed on the home screen counted as done.
+- The SHIELD and the TV are woken at the same time.
+- Restart Core after installing.
+
 ## 0.36.3 - An album asked for as the artist's
 
 - "Play the album Michael Bublé's Christmas" is now found as well. 0.36.2 only knew the artist's name without the "'s".

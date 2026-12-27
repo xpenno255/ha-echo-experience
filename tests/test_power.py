@@ -31,7 +31,7 @@ class PowerTest(IsolatedAsyncioTestCase):
         entities[show['satellite']] = NS(area_id=None, device_id=show['device_id'])
         for key, area, platform in [(STUDY, 'study', 'samsungtv'), (LIVING, 'living_room', 'webostv'),
                                     (TREE, 'living_room', 'govee_light_local')]:
-            entities[key] = NS(area_id=area, platform=platform, disabled_by=None, aliases=[])
+            entities[key] = NS(area_id=area, platform=platform, disabled_by=None, aliases=[], config_entry_id=area)
             self.states[key] = NS(state='off', attributes={'device_class': 'tv', 'supported_features': 384})
         self.states[LIVING].attributes['friendly_name'] = 'LG webOS Smart TV'
         entities[LIVING].aliases = ['LG webOS Smart TV']
@@ -40,7 +40,7 @@ class PowerTest(IsolatedAsyncioTestCase):
         self.call = AsyncMock()
         self.hass = NS(services=NS(async_call=self.call), states=NS(get=self.states.get),
                        async_create_background_task=lambda work, name: asyncio.ensure_future(work),
-                       config_entries=NS(async_entries=lambda _: []))
+                       config_entries=NS(async_entries=lambda _: [], async_get_entry=lambda _: None))
         self.runtime = ee.Experience(self.hass, ee.room_config(self.cfg, {}))
         self.context = NS(user_id=None)
         self.enterContext(patch.object(ee.er, 'async_get', return_value=NS(async_get=entities.get, entities=entities)))

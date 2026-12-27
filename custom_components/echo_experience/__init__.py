@@ -1056,8 +1056,9 @@ class Experience:
     async def tv_power(self,p,origin,entity,action,context):
         """Switch a TV or the tree. Turning a TV on waits for its wake-up automation, which can wait for the TV."""
         domain,service=entity.split('.')[0],'turn_'+action
-        work=self.hass.services.async_call(domain,service,{'entity_id':entity},blocking=True,context=context)
-        if origin and (domain,action)==('media_player','on'):
+        tv_on=(domain,action)==('media_player','on')
+        work=self.tv.turn_on(entity,context) if tv_on else self.hass.services.async_call(domain,service,{'entity_id':entity},blocking=True,context=context)
+        if origin and tv_on:
             await early.finish(self,p,origin,work,limit=40,late="I couldn't confirm that the TV turned on.",context=context)
         else:await work
         return service

@@ -130,6 +130,72 @@ class TvTest(PowerTest):
         self.assertEqual(await self.say('Put Plex on'), 'The TV shows something else')
         self.assertEqual(tries, [('select_source', 'Plex')] * 2)
 
+    def slow_start(self, ready=2, misses=0, returns=False):
+        """The LG as it starts: it answers after a while, on its home screen, and only when it is looked for."""
+        lg, self.looked, self.told = self.states[LIVING], 0, []
+        async def refresh():
+            self.looked += 1
+            if self.time >= ready and lg.state == 'off':
+                lg.state = 'on'
+                lg.attributes.update(source_list=LG, app_id='com.webos.app.home')
+        self.hass.config_entries.async_get_entry = lambda entry: NS(runtime_data=NS(async_refresh=refresh)) if entry == 'living_room' else None
+        async def act(domain, service, data, **_):
+            if service == 'select_source':
+                self.told.append(round(self.time, 1))
+                if len(self.told) > misses:
+                    lg.attributes['source'] = data['source']
+                    if returns and len(self.told) == 1:
+                        asyncio.ensure_future(go_home())
+        async def go_home():
+            since = self.time
+            while self.time < since + 1:
+                await asyncio.sleep(0)
+            lg.attributes['source'] = None
+        self.call.side_effect = act
+
+    async def open_lg(self):
+        await self.runtime.tv.open(LIVING, 'Netflix', self.context)
+        return self.told
+
+    async def test_a_tv_just_switched_on_is_looked_for_at_once(self):
+        self.slow_start()
+        told = await self.open_lg()
+        self.assertEqual(len(told), 1)
+        self.assertLess(told[0], 3)
+        looked = self.looked
+        await asyncio.sleep(0)
+        self.assertEqual(self.looked, looked, 'no more looking once it is on')
+
+    async def test_a_starting_tv_that_misses_the_request_is_told_again(self):
+        self.slow_start(misses=1)
+        self.assertEqual(len(await self.open_lg()), 2)
+        self.states[LIVING].state, self.time = 'off', 0
+        self.states[LIVING].attributes['source'] = None
+        self.slow_start(misses=9)
+        with self.assertRaisesRegex(ValueError, 'something else'):
+            await self.open_lg()
+
+    async def test_a_starting_tv_that_goes_back_home_is_told_again(self):
+        self.slow_start(returns=True)
+        self.assertEqual(len(await self.open_lg()), 2)
+        self.assertEqual(self.states[LIVING].attributes['source'], 'Netflix')
+
+    async def test_turning_a_tv_on_looks_for_it_and_gives_up_in_the_end(self):
+        self.slow_start(ready=5)
+        await self.runtime.tv.turn_on(LIVING, self.context)
+        await self.runtime.tv.looks[LIVING]
+        self.assertEqual(self.states[LIVING].state, 'on')
+        self.states[LIVING].state, self.time = 'off', 0
+        self.slow_start(ready=999)
+        await self.runtime.tv.turn_on(LIVING, self.context)
+        await self.runtime.tv.looks[LIVING]
+        self.assertLess(self.time, 35)
+        self.call.side_effect = ValueError('no such service')
+        with self.assertRaises(ValueError):
+            await self.runtime.tv.turn_on(LIVING, self.context)
+        await asyncio.sleep(0)
+        self.assertTrue(self.runtime.tv.looks[LIVING].cancelled())
+
     async def test_which_tv(self):
         self.assertEqual(await self.say('Put YouTube on', 'studio'), 'Say which TV, like put YouTube on the living room TV.')
         self.assertEqual(await self.say('Put YouTube on the kitchen TV', 'studio'), "I don't know that TV.")

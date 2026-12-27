@@ -69,6 +69,13 @@ ON_WAIT = 40
 LISTING = 15
 SETTLE = 1.5
 CONFIRM = 4
+# Home Assistant looks for a TV that is off once in ten seconds or more: far too seldom for one just switched on.
+LOOKED_FOR = ('webostv', 'samsungtv')
+LOOK_EVERY = 0.5
+LOOK_FOR = 30
+# A TV that has just come on may miss the first request, or go back to what it showed last.
+FRESH = (1.5, 3, CONFIRM)
+STEADY = 3
 
 
 class Told(Offline):
@@ -147,7 +154,7 @@ class Television:
 
     def __init__(self, hass, runtime, sleep=asyncio.sleep, clock=time.monotonic):
         self.hass, self.runtime, self.sleep, self.clock = hass, runtime, sleep, clock
-        self.sources, self.locks = {}, {}
+        self.sources, self.locks, self.looks = {}, {}, {}
 
     def find(self, ask, local):
         names = televisions(self.hass, self.runtime.televisions, ask.tv or 'tv', local)
@@ -218,6 +225,30 @@ class Television:
     async def call(self, service, entity, context, **data):
         await self.hass.services.async_call('media_player', service, {'entity_id': entity, **data}, blocking=True, context=context)
 
+    async def turn_on(self, entity, context):
+        """Switch it on, and have Home Assistant notice as soon as it answers."""
+        look = self.looks.get(entity)
+        if look is None or look.done():
+            look = self.looks[entity] = self.hass.async_create_background_task(self.look(entity), 'Echo looks for a TV')
+        try:
+            await self.call('turn_on', entity, context)
+        except BaseException:
+            look.cancel()
+            raise
+
+    async def look(self, entity):
+        until = self.clock() + LOOK_FOR
+        while not self.is_on(entity) and self.clock() < until:
+            # Asked for anew each time, as the integration may be reloaded meanwhile.
+            entry = er.async_get(self.hass).async_get(entity)
+            if not entry or entry.platform not in LOOKED_FOR:
+                return
+            config = self.hass.config_entries.async_get_entry(entry.config_entry_id)
+            refresh = getattr(getattr(config, 'runtime_data', None), 'async_refresh', None)
+            if refresh:
+                await refresh()  # not `update_entity`: that is held back to once in ten seconds as well
+            await self.sleep(LOOK_EVERY)
+
     def supports(self, entity, feature):
         return bool(self.hass.states.get(entity).attributes.get('supported_features', 0) & feature)
 
@@ -239,34 +270,50 @@ class Television:
     async def open(self, entity, thing, context):
         async with self.locks.setdefault(entity, asyncio.Lock()):
             box = self.box(entity, thing)
-            if box and self.hass.states.get(box).state == 'off':
-                await self.call('turn_on', box, context)
-            if not self.is_on(entity):
-                await self.call('turn_on', entity, context)
+            wake = [self.call('turn_on', box, context)] if box and self.hass.states.get(box).state == 'off' else []
+            fresh = not self.is_on(entity)
+            if fresh:
+                wake.append(self.turn_on(entity, context))
+            await asyncio.gather(*wake)
+            if fresh:
                 # It lists its inputs before its apps, and starts with whatever it showed last.
                 await self.wait(lambda: self.is_on(entity) and pick(self.offered(entity) or (), thing), ON_WAIT)
                 if not self.is_on(entity):
                     raise ValueError('The TV did not come on')
-                await self.sleep(SETTLE)
+                if not self.tells(entity):
+                    await self.sleep(SETTLE)  # whether it took the request will not be known
             elif self.waking(entity):
                 await self.wait(lambda: pick(self.offered(entity) or (), thing), LISTING)
             source = pick(self.offered(entity) or (), thing)
             if source is None:
                 raise ValueError('The TV does not offer that')
-            for _ in range(2):
-                if self.showing(entity) == listed(source):
+            shown = lambda: self.is_on(entity) and self.showing(entity) == listed(source)
+            before = self.showing(entity)
+            for seconds in FRESH if fresh and self.tells(entity) else (CONFIRM, CONFIRM):
+                if not shown():
+                    await self.call('select_source', entity, context, source=source)
+                    await self.wait(shown, seconds)
+                if not shown():
+                    if not self.tells(entity):
+                        return
+                    continue
+                if not fresh or before == listed(source):
                     return
-                await self.call('select_source', entity, context, source=source)
-                await self.wait(lambda: self.showing(entity) == listed(source), CONFIRM)
-                if self.showing(entity) is None:
-                    return  # this TV does not say what it shows
-            if self.showing(entity) != listed(source):
+                await self.wait(lambda: not shown(), STEADY)
+                if shown() or not self.is_on(entity) or self.showing(entity) != before:
+                    return  # it stayed, or someone chose something else
+            if not shown():
                 raise ValueError('The TV shows something else')
+
+    def tells(self, entity):
+        """Whether this TV says what it shows. An LG on its home screen names no source, but still the app."""
+        attributes = self.hass.states.get(entity).attributes
+        return bool(attributes.get('source') or attributes.get('app_id'))
 
     async def wait(self, done, seconds):
         until = self.clock() + seconds
         while not done() and self.clock() < until:
-            await self.sleep(0.25)
+            await self.sleep(0.1)
 
     # ---- playing and sound -----------------------------------------------------------------------
     def check_on(self, entity):
