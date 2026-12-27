@@ -265,6 +265,52 @@ async def resolve_other_kind(search, query, kind, spoken, artist='', album='', v
     return {**result, 'media_type': OTHER_KIND[kind]} if result['status'] == 'matched' else None
 
 
+async def resolve_joined(search, query, kind, artist='', album='', version=''):
+    """The artist and the title given as one name: "Michael Bublé Christmas" is his album "Christmas".
+
+    Nothing is guessed: the artist has to be the one that was given or one in the library by that exact name, and all
+    that is left of the words has to be the exact title.
+    """
+    parts = words(query).split()
+    if kind not in OTHER_KIND or not 1 < len(parts) <= 12:
+        return None
+
+    def without(name):
+        """What is left of the words when they begin or end with this artist."""
+        by = words(name).split()
+        n = len(by)
+        if not 0 < n < len(parts):
+            return []
+        after = parts[n:] if parts[:n] == by else []
+        before = parts[:-n] if parts[-n:] == by else []
+        if len(before) > 1 and before[-1] == 'by':
+            before = before[:-1]
+        return [' '.join(left) for left in (after, before) if left]
+    if artist:
+        pairs = [(title, artist) for title in without(artist)]
+    else:
+        names = list(dict.fromkeys(' '.join(p) for n in range(len(parts) - 1, 0, -1) for p in (parts[:n], parts[-n:])))
+        found = await asyncio.gather(*(search({'name': name, 'media_type': ['artist'], 'limit': 10, 'library_only': True}) for name in names))
+        artists = [next((a['name'] for a in (r or {}).get('artists', []) if words(a.get('name', '')) == name), None) for name, r in zip(names, found)]
+        pairs = [(title, by) for by in artists if by for title in without(by)][:4]  # the longest name first
+    for title, by in dict.fromkeys(pairs):
+        result = await resolve_music(search, title, kind, by, album if kind == 'track' else '', version)
+        if result['status'] == 'matched':
+            return {**result, 'media_type': kind}
+    return None
+
+
+async def resolve_otherwise(search, query, kind, spoken, artist='', album='', version=''):
+    """For a name that was not found as it was given: the other kind of that name, then artist and title as one name."""
+    if found := await resolve_other_kind(search, query, kind, spoken, artist, album, version):
+        return found
+    if found := await resolve_joined(search, query, kind, artist, album, version):
+        return found
+    if kind in OTHER_KIND and not album and spoken and not KIND_SAID.search(spoken):
+        return await resolve_joined(search, query, OTHER_KIND[kind], artist, '', version)
+    return None
+
+
 NOT_NAMES = set('alexa play put on shuffle please can could would you i we want to hear listen the a an some me my in here now song '
                 'track tune single album record music thanks'.split())
 

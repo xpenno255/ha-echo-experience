@@ -21,7 +21,7 @@ from homeassistant.helpers import llm, entity_registry as er, issue_registry as 
 from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.auth.permissions.const import POLICY_READ, POLICY_CONTROL
 from homeassistant.util import dt as dt_util
-from .music import resolve_music, resolve_other_kind, artist_unsaid, library_station, playlist_args, artist_args, resolve_playlist, refusal
+from .music import resolve_music, resolve_other_kind, resolve_otherwise, artist_unsaid, library_station, playlist_args, artist_args, resolve_playlist, refusal
 from .music_fallback import resolve_with_fallback
 from .music_backend import MusicBackend
 from .albums import album_args, resolve_latest
@@ -777,7 +777,7 @@ class Experience:
                     else:
                         resolution=await resolve_music(search,query,kind,args.get('artist',''),args.get('album',''),args.get('version',''))
                         if resolution['status']=='not_found':
-                            resolution=await resolve_other_kind(search,query,kind,said,args.get('artist',''),args.get('album',''),args.get('version','')) or resolution
+                            resolution=await resolve_otherwise(search,query,kind,said,args.get('artist',''),args.get('album',''),args.get('version','')) or resolution
                     if resolution['status']=='not_found' and not top and (top:=top_songs.request(said,greatest=True)):
                         # "Queen's greatest hits" without an album of that name.
                         resolution=await top_songs.resolve(search,backend,top_songs.performer(args,top[0]),top[1])

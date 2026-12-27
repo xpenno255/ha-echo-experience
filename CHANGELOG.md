@@ -1,5 +1,11 @@
 # Changes
 
+## 0.36.2 - An album asked for with its artist in front
+
+- "Play the album Michael Bublé Christmas" was often not found, because the language model passed on the artist and the title as one name. That is now taken apart when the artist is in the library and what is left is the exact title. Songs too.
+- The model sometimes asked for the artist's latest album although nobody said "latest". The title is then taken from what was said.
+- Restart Core after installing.
+
 ## 0.36.1 - The step being cooked is at the top
 
 - "Next step" marked the step but did not bring it to the top, and any page that had been scrolled went back to its start at every update. This was so on all scrolling pages, not only recipes.

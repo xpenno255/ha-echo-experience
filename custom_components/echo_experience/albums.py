@@ -6,6 +6,18 @@ from .music import key, prefer_editions, resolve_music, summary, words
 
 
 RECENT = r'(?:latest|newest|most recent|last|new)'
+LATEST = ('latest', 'newest', 'most recent', 'latest album')
+
+
+def title_said(text, artist):
+    """The album title in the user's own words, next to this artist: "the Michael Bublé Christmas album" is "christmas"."""
+    said, by = words(text), re.escape(words(artist))
+    if not by:
+        return ''
+    found = (re.search(rf'\b{by}s? (.+?) album\b', said) or re.search(rf'\balbum (?:called )?(.+?) by {by}\b', said)
+             or re.search(rf'\balbum (?:called )?{by}s? (.+)$', said))
+    title = re.sub(r' (?:please|on(?: (?:please|now|in here|while .+))?)$', '', found[1]) if found else ''
+    return '' if title in ('', 'on', 'please', 'now') else title
 
 
 def album_args(args, text):
@@ -32,9 +44,12 @@ def album_args(args, text):
         title = args.pop('album', '').strip()
         if title and not args.get('query', '').strip():
             args['query'] = title
-        if not text and args.get('artist') and words(args.get('query', '')) in (
-                'latest', 'newest', 'most recent', 'latest album'):
-            recent = True
+        if not recent and args.get('artist') and words(args.get('query', '')) in LATEST:
+            if not text:
+                recent = True
+            elif not re.search(r'\b' + RECENT + r'\b', spoken, re.I) and (said := title_said(spoken, args['artist'])):
+                # The model asked for the latest album although nobody said so. The title is in the user's words.
+                args['query'] = said
     return args, bool(recent)
 
 

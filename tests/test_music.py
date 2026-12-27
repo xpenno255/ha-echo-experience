@@ -2,7 +2,7 @@
 import unittest
 from unittest.mock import AsyncMock
 import test_experience
-from custom_components.echo_experience.music import resolve_music, resolve_other_kind, key, library_station, artist_args
+from custom_components.echo_experience.music import resolve_music, resolve_other_kind, key, library_station, artist_args, words
 
 from custom_components.echo_experience.music_fallback import resolve_with_fallback
 
@@ -58,6 +58,36 @@ class ResolverTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await find('Christmas songs'),('matched','album','library://album/3'))
         for query,artist in (('Love songs','Michael Bubl\u00e9'),('Christmas songs','Somebody Else'),('Songs','Michael Bubl\u00e9')):
             self.assertEqual((await find(query,artist))[0],'not_found',query)
+
+    async def test_artist_and_title_given_as_one_name(self):
+        def item(kind,number,name,artist):
+            return {'uri':f'library://{kind}/{number}','name':name,'artists':[{'name':artist}]}
+        albums=[item('album',1,'Christmas','Michael Bubl\u00e9'),item('album',2,'Christmas','Somebody Else'),item('album',3,'Black Sabbath','Black Sabbath'),item('album',4,'Christmas Hits','Michael')]
+        tracks=[item('track',5,'Home','Michael Bubl\u00e9')]
+        artists=[{'name':n,'uri':'library://artist/'+n} for n in ('Michael Bubl\u00e9','Somebody Else','Black Sabbath','Michael')]
+        asked=[]
+        async def search(data):
+            # As Music Assistant does: a name is looked for whole, not word by word.
+            asked.append(data)
+            by=data.get('artist')
+            pick=lambda rows:[r for r in rows if data['name'].casefold() in r['name'].casefold() and (not by or by.casefold()==r['artists'][0]['name'].casefold())]  # noqa: E731
+            return {'albums':pick(albums) if 'album' in data['media_type'] else [],'tracks':pick(tracks) if 'track' in data['media_type'] else [],
+                    'artists':[a for a in artists if data['name'].casefold()==words(a['name'])] if 'artist' in data['media_type'] else []}
+        async def find(query,kind='album',artist='',album='',spoken='play the album Michael Bubl\u00e9 Christmas'):
+            result=await resolve_with_fallback(search,AsyncMock(return_value=[]),None,query,kind,artist,album,spoken=spoken)
+            return result.get('match',{}).get('uri')
+        # The four ways in which the language model sent one and the same request.
+        for args in (('Michael Bubl\u00e9 Christmas','album'),('Michael Bubl\u00e9 Christmas','album','Michael Bubl\u00e9'),('Michael Bubl\u00e9 Christmas','album','','Christmas'),('Christmas by Michael Bubl\u00e9','album')):
+            self.assertEqual(await find(*args),'library://album/1',args)
+        self.assertEqual(await find('Michael Bubl\u00e9 Christmas','track',spoken='play Michael Bubl\u00e9 Christmas'),'library://album/1')
+        self.assertEqual(await find('Michael Bubl\u00e9 Home','track',spoken='play Michael Bubl\u00e9 Home'),'library://track/5')
+        # Every word has to be accounted for, by an artist of that name and a title of that name.
+        for query,artist in (('Michael Bubl\u00e9 Christmas Party',''),('Michael Bolton Christmas',''),('Michael Bubl\u00e9',''),('Michael Bubl\u00e9 Christmas','Mariah Carey')):
+            self.assertIsNone(await find(query,'album',artist),query)
+        self.assertIsNone(await find('Michael Bubl\u00e9 Christmas','track',spoken='play the song Michael Bubl\u00e9 Christmas'))
+        asked.clear()
+        self.assertEqual(await find('Christmas','album','Michael Bubl\u00e9'),'library://album/1')
+        self.assertEqual(len(asked),1)  # nothing more to look up when the name is found as given
 
     async def test_alias_retries_normalized_search(self):
         search=AsyncMock(side_effect=[{'tracks':[]},{'tracks':[track()]}])

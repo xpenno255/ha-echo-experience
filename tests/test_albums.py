@@ -27,6 +27,18 @@ class AlbumTest(IsolatedAsyncioTestCase):
         track = dict(media_type='track', query='Title', album='Dead Company')
         self.assertEqual(album_args(track, 'Play Title from Dead Company'), (track, False))
 
+    def test_latest_that_nobody_said(self):
+        invented = dict(media_type='album', query='latest', artist='Royal Blood')
+        for text in ('Alexa, stick the Royal Blood Dead Company album on in here.', "Put Royal Blood's Dead Company album on",
+                     'Could we have the album Royal Blood Dead Company on while I cook.', 'Play the album Dead Company by Royal Blood',
+                     'I want the album Royal Blood Dead Company please'):
+            args, recent = album_args(invented, text)
+            self.assertEqual((args['query'], recent), ('dead company', False), text)
+        for text in ('Play an album by Royal Blood', 'Put the Royal Blood album on', 'Play the album by Royal Blood please'):
+            self.assertEqual(album_args(invented, text), (invented, False), text)
+        self.assertEqual(album_args(invented, 'Play something new by Royal Blood off an album')[0]['query'], 'latest')
+        self.assertTrue(album_args(invented, '')[1])
+
     def test_album_type_edition_dates_and_ties(self):
         def resolve(*items):
             return latest([OLDER, *items], 'Royal Blood', date(2026, 12, 13))
