@@ -73,6 +73,7 @@ class Turn:
     tools: list = field(default_factory=list)
     tasks: set = field(default_factory=set)
     spoken: str = ""  # what Home Assistant has been given to speak as it came
+    failed: bool = False  # a tool said that it could not do what was asked
     hushed: bool = False  # this request's wake word ended a reply that was being spoken
 
     def mark(self, name):
@@ -134,7 +135,12 @@ class Owner:
             except Exception:
                 claim.state = State.REJECTED
                 raise
-            claim.state = State.ACCEPTED
+            data = getattr(result, "data", result)
+            if getattr(result, "error", False) is True or isinstance(data, dict) and "error" in data:
+                # A tool tells the model what is wrong instead of raising. It has done nothing unless something was sent.
+                claim.state = State.UNKNOWN if claim.sent else State.REJECTED
+            else:
+                claim.state = State.ACCEPTED
             return result
 
         task = self.hass.async_create_background_task(owned(), f"Echo Experience {claim.name}")

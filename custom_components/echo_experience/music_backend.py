@@ -29,6 +29,20 @@ class MusicBackend:
         with self.timing.stage('catalog') if self.timing else nullcontext():
             return await self._fetch(kind, artist_uri, cache_key)
 
+    async def top_tracks(self, artist_uri):
+        """An artist's songs as Music Assistant ranks them, most popular first; empty when it has no ranking."""
+        with self.timing.stage('catalog') if self.timing else nullcontext():
+            try:
+                async with asyncio.timeout(8):
+                    from homeassistant.components.music_assistant.helpers import get_music_assistant_client
+                    client = get_music_assistant_client(self.hass, self.entry_id)
+                    provider, _, item_id = artist_uri.partition('://artist/')
+                    return await client.send_command(
+                        'music/artists/top_tracks', item_id=item_id, provider_instance_id_or_domain=provider) or []
+            except Exception:
+                _LOGGER.warning('Music Assistant gave no top songs', exc_info=True)
+                return []
+
     async def _fetch(self, kind, artist_uri, cache_key):
         try:
             async with asyncio.timeout(4):

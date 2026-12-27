@@ -71,7 +71,9 @@ SENTENCES = {
     "echo_music": _music,
     "echo_timer": _timer,
     "echo_alarm": _message,
+    "echo_heating": _message,
     "echo_power": _accepted,
+    "echo_tv": _accepted,
     "echo_lights": _accepted,
     "echo_show": _shown,
     "execute_services": lambda args, result: DONE if result.get("success") is True else None,
@@ -80,6 +82,8 @@ SENTENCES = {
 
 def sentence(name, args, result, failed):
     """The sentence for one finished tool call, "" for one that needs none, or None to leave it to the model."""
+    if isinstance(result, dict) and isinstance(result.get("say"), str):
+        return result["say"]  # a device that is offline: said as it is, and not tried another way
     write = SENTENCES.get(name.split("__")[-1])
     if failed or write is None or not isinstance(result, dict) or "error" in result:
         return None

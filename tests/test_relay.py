@@ -12,6 +12,7 @@ ROOT=Path(__file__).resolve().parents[1]
 if 'custom_components.echo_experience' not in sys.modules:
     spec=importlib.util.spec_from_file_location('custom_components.echo_experience',ROOT/'custom_components/echo_experience/__init__.py',submodule_search_locations=[str(ROOT/'custom_components/echo_experience')])
     module=importlib.util.module_from_spec(spec);sys.modules[spec.name]=module;spec.loader.exec_module(module)
+from custom_components.echo_experience.offline import Offline
 from custom_components.echo_experience import Experience, relay as relay_module
 from custom_components.echo_experience.core import validate_profiles
 from custom_components.echo_experience.ducking import DuckingManager
@@ -195,6 +196,8 @@ class RelayTest(unittest.IsolatedAsyncioTestCase):
         self.runtime.step_volume.side_effect=ValueError('That speaker is unavailable')
         with self.assertLogs(relay_module._LOGGER,'WARNING'):
             self.assertEqual((await self.relay.process(self.turn('Volume down.'))).response.speech['plain']['speech'],"Sorry, I couldn't change the volume.")
+            self.runtime.step_volume.side_effect=Offline('The Kitchen Sonos is offline.')
+            self.assertEqual((await self.relay.process(self.turn('Volume down.'))).response.speech['plain']['speech'],'The Kitchen Sonos is offline.')
         self.hass.services.async_call.assert_not_awaited()
     # ---- levels, amounts, "a lot", full and right down, mute (the owner's choices, 2026-12-20)
     def test_volume_levels_and_amounts(self):

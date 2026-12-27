@@ -99,6 +99,18 @@ class OwnerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.turn.claims[0].state, State.ABANDONED)
         self.assertFalse(self.turn.touched, "certainly not sent, so it may still be said that nothing happened")
 
+    async def test_an_error_that_is_returned_is_not_accepted(self):
+        for sent, state in ((False, State.REJECTED), (True, State.UNKNOWN)):
+            turn = Turn(profile={"id": "study"}, heard="d", satellite="s", acts="d", raw="x", text="x")
+
+            async def work():
+                if sent:
+                    saw_service(call("light", "turn_on"))
+                return {"error": "There is no such room."}
+
+            await self.owner.send(turn, "echo_heating", work)
+            self.assertEqual((turn.claims[0].state, turn.done, turn.touched), (state, False, sent))
+
     async def test_no_answer_is_unknown_and_an_error_is_rejected(self):
         with self.assertRaises(TimeoutError), self.assertLogs(level="WARNING"):
             async def slow():

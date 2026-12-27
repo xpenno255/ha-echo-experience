@@ -341,7 +341,7 @@ async def room_volume(runtime, p, text, context):
             speech = REPLY_VOLUME_LIMIT[direction] if result['status'] == 'at_limit' else '' if result['playing'] else REPLY_VOLUME[direction]
     except Exception as err:  # noqa: BLE001 - a speaker that is away or refuses
         _LOGGER.warning('Echo Experience: could not change the volume for %s: %s', p['id'], err)
-        return REPLY_VOLUME_FAILED
+        return getattr(err, 'spoken', REPLY_VOLUME_FAILED)
     _LOGGER.info('Echo Experience: %r taken as volume %s %s for %s', text, kind, value, p['id'])
     return speech
 

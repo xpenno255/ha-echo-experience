@@ -6,6 +6,7 @@ from homeassistant.helpers import area_registry as ar, entity_registry as er
 
 
 TREE = re.compile(r'\b(?:govee )?(?:christmas|xmas)(?: tree)? lights?\b')
+CHRISTMAS = 'Christmas tree lights'
 # Match the entire lead-in so a negation or a question cannot be skipped.
 # normalize() splits contractions such as "I'd" and "let's" at the apostrophe.
 REQUEST = re.compile(
@@ -40,7 +41,7 @@ def command(text):
     return action, target.removeprefix('the ') + (location or '')
 
 
-def resolve(hass, televisions, tree, local, text):
+def resolve(hass, configured, tree, local, text):
     action, target = command(text)
     registry = er.async_get(hass)
     if TREE.fullmatch(target):
@@ -49,8 +50,17 @@ def resolve(hass, televisions, tree, local, text):
             raise ValueError('The local Govee Christmas light is not configured.')
         return tree, action
 
+    matches = televisions(hass, configured, target, local)
+    if len(matches) != 1:
+        raise ValueError('Name one TV, for example the Study TV or the Living Room TV.')
+    return matches[0], action
+
+
+def televisions(hass, configured, target, local):
+    """The TVs that these words name, by an alias, their own name or their room; "tv" is the one in this room."""
+    registry = er.async_get(hass)
     matches = []
-    for entity_id, aliases in televisions.items():
+    for entity_id, aliases in configured.items():
         entry = registry.async_get(entity_id)
         if not entry:
             continue
@@ -69,16 +79,15 @@ def resolve(hass, televisions, tree, local, text):
             selected = target in names
         if selected:
             matches.append(entity_id)
-    if len(matches) != 1:
-        raise ValueError('Name one TV, for example the Study TV or the Living Room TV.')
-    return matches[0], action
+    return matches
 
 
 def check_target(hass, entity, action):
     entry = er.async_get(hass).async_get(entity)
     state = hass.states.get(entity)
     if not entry or entry.disabled_by or not state or state.state in ('unknown', 'unavailable'):
-        raise ValueError('The requested device is unavailable.')
+        from .offline import unusable  # here, as it uses this module
+        raise unusable(hass, entity, 'The requested device is unavailable.')
     if entity.startswith('media_player.'):
         feature = MediaPlayerEntityFeature.TURN_ON if action == 'on' else MediaPlayerEntityFeature.TURN_OFF
         if state.attributes.get('device_class') != 'tv' or not state.attributes.get('supported_features', 0) & feature:

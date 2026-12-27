@@ -213,13 +213,19 @@ def validate_profiles(config):
     if len(set(owned))!=len(owned):raise ValueError('Duplicate input satellite')
     return config
 
-def forecast_brief(rows, daily=False):
+# What one of a weather provider's wind speed units is in miles per hour.
+MPH={'mph':1,'km/h':0.621371,'m/s':2.236936,'kn':1.150779,'ft/s':0.681818}
+
+def forecast_brief(rows, daily=False, wind_unit='km/h'):
     """A forecast as the model needs it for a spoken answer: one short line per hour (or day) and the figures worth
     having ready. rows: (label, forecast item) pairs, the label being the local time or day.
 
     A weather provider's hourly row has a dozen fields (dew point, pressure, humidity, UV, bearing, gusts). Handed on
     whole, a day of them is some 2,700 tokens the model reads before it says a word: 0.8 s for tomorrow's forecast
     against 0.2 s for these lines, measured on the kitchen's model on 2026-12-07. Nothing an answer used is left out.
+
+    The wind is in miles per hour whatever the provider uses, and its column says so: the model guessed a unit that
+    was not given. In a unit not known here it is left empty.
     """
     def number(value, digits=1):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):return ''
@@ -227,12 +233,14 @@ def forecast_brief(rows, daily=False):
         return str(int(value)) if value==int(value) else str(value)
     def real(value):
         return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+    def wind(value):
+        return number(value*MPH[wind_unit], 0) if real(value) and wind_unit in MPH else ''
     lines=[];temperatures=[];chances=[]
     for label,item in rows:
         chance=item.get('precipitation_probability')
         lines.append(','.join([label, str(item.get('condition') or ''), number(item.get('temperature')),
                                number(item.get('templow') if daily else item.get('apparent_temperature')),
-                               number(chance, 0), number(item.get('precipitation')), number(item.get('wind_speed'), 0)]))
+                               number(chance, 0), number(item.get('precipitation')), wind(item.get('wind_speed'))]))
         temperatures.extend(float(item[key]) for key in (('temperature','templow') if daily else ('temperature',)) if real(item.get(key)))
         if real(chance):chances.append((float(chance), label))
     summary={}
@@ -245,7 +253,7 @@ def forecast_brief(rows, daily=False):
         if likely:summary['rain']=f'likely, {span(likely)} (up to {top}% chance)'
         elif possible:summary['rain']=f'possible, {span(possible)} (up to {top}% chance)'
         else:summary['rain']=f'not expected (highest chance {top}%)'
-    return {'columns':'day,condition,high,low,rain_chance_percent,rain_mm,wind' if daily else 'time,condition,temperature,feels_like,rain_chance_percent,rain_mm,wind',
+    return {'columns':'day,condition,high,low,rain_chance_percent,rain_mm,wind_miles_per_hour' if daily else 'time,condition,temperature,feels_like,rain_chance_percent,rain_mm,wind_miles_per_hour',
             'forecast':lines,'summary':summary}
 
 def volume_level(state):
@@ -381,6 +389,23 @@ TIMER_UNITS={'second':1,'seconds':1,'sec':1,'secs':1,'minute':60,'minutes':60,'m
 UNIT_NAMES={1:'second',60:'minute',3600:'hour'}
 NUMBER_ONES=dict(zip('zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen'.split(),range(20)))
 NUMBER_TENS=dict(zip('twenty thirty forty fifty sixty seventy eighty ninety'.split(),range(20,100,10)))
+
+_COUNT = r"(?:\d[\w:.]*|an?|the|half|quarter|about|around|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty)"
+_HOURS = r"(?:[1-9]|1[0-2]|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
+NOT_NOW = re.compile(
+    r"\b(?:if|when|whenever|once|unless|until|till|after|before|later|tomorrow|tonight|midnight|midday|noon|sunset|sunrise"
+    r"|(?:don't|dont|do not|never) (?:please |ever |just )?(?:turn|set|put|open|switch|play|start|change|pause|stop|make|boost|touch|let|go|mute|launch|heat|warm)"
+    r"|every (?:day|week|weekday|month|hour|morning|afternoon|evening|night)|(?:mon|tues|wednes|thurs|fri|satur|sun)days?"
+    rf"|(?:in|for) (?:{_COUNT} )+(?:more )?(?:seconds?|minutes?|mins?|hours?|days?|nights?|while)"
+    rf"|at (?:{_HOURS}(?![\w:.]| (?:degrees|percent))|\d{{1,2}}[:.]\d\d|\d{{1,2}} ?[ap]\.?m|half past|quarter (?:past|to)|(?:[\w-]+ ){{1,3}}(?:past|to) \w+))(?!\w)")
+ASKS = re.compile(r"(?:alexa,? )?(?:is|are|was|were|does|do (?:i|you|we|they)|did|has|have|what|what's|whats|which|how(?! about)|why|who|where|should|shall|may|suppose|imagine|remind)\b")
+
+
+def not_now(said):
+    """Whether these words are a question, or about later or never: not something to do at once because a model says so."""
+    words = ' '.join((said or '').casefold().replace('\u2019', "'").split()).rstrip(' .!?')
+    return bool(ASKS.match(words) or NOT_NOW.search(words))
+
 
 def timer_words(name):
     """A timer name as comparable words: "Thirty-second timer", "30 seconds" and "the 30 second" are all

@@ -6,6 +6,7 @@ import logging
 import re
 import time
 
+from . import top_songs
 from .core import SENDING
 from .radio import ACK_WAIT, player_ready
 
@@ -37,7 +38,7 @@ def name_ok(text):
 
 def music_request(words):
     """Tool arguments for one explicit artist, album or track request, or None."""
-    if words.count(" by ") > 1:
+    if words.count(" by ") > 1 or top_songs.request(words):
         return None
     for kind, pattern in FORMS:
         if m := re.fullmatch(pattern, words):

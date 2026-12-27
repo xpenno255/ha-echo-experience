@@ -4,6 +4,9 @@ Home Assistant's voice timers only know lengths, and a timer running all night w
 answer to "cancel the timer". So an alarm is kept here, in storage, and only at its time is a one second timer
 started on its Echo. From there it is a finished timer like any other: the Echo's own sound, and the same "stop".
 
+An alarm can repeat on days of the week. It stays in storage with those days and the days it skips, and moves on to its
+next time once it has rung.
+
 The time comes from the user's own words where they can be read (`request`), whoever asks: the room handling, or the
 language model through echo_alarm. The model's arguments are used only for wordings `request` does not know.
 """
@@ -32,10 +35,20 @@ PARTS = 'morning|afternoon|evening|night'
 RINGING_NAME = re.compile(r'(?:\d{1,2}(?::\d{2})? [AP]M|midday|midnight) alarm', re.I)
 
 NO_TIME = 'Say a time for the alarm, like set an alarm for 7 AM.'
-ONE_DAY = 'Alarms here ring once, not every day. Say one day, like set an alarm for 7 AM tomorrow.'
-OTHER_ROOM = 'An alarm rings on the Echo you ask, so set it from that room.'
+WHICH_DAYS = 'Say which days, like every day, every weekday or every Saturday.'
+NO_SNOOZE = 'There is no alarm to snooze.'
+SNOOZE = 10
+SNOOZE_MAX = 120
+# "Snooze" is about an alarm that rang this recently: the wake word itself silences a Dot, so it may be quiet by then.
+SNOOZE_AFTER = 1800
 SOUNDING = 'The alarm is sounding. Say stop to silence it.'
 STOPPED = 'Alarm stopped.'
+# "Cancel the alarm" this soon after one rang is about that one, even when the wake word has silenced it already.
+JUST_RANG = 900
+# A request that is about something else unless it says alarm or wake. A model sets one for "set the heating to 21 at six o'clock" as well.
+ABOUT = re.compile(r'\b(?:alarms?|wak\w+|awake)\b|^(?!.*\b(?:heating|thermostat|temperature|degrees|lights?|lamp|tv|timer|music|radio|volume|water)\b)')
+NO_ALARM = 'Nothing was set: this was not about an alarm. Say what cannot be done.'
+LIMITS = 'I can repeat an alarm on days of the week, but not with a first or a last day.'
 
 
 def is_alarm(name):
@@ -54,6 +67,23 @@ class When:
     half: str | None = None
     day: object = None
     waking: bool = False
+    days: tuple = ()  # the weekdays of a repeating alarm
+
+
+@dataclass(frozen=True)
+class Move:
+    """"Move the 7 AM alarm to 8": old is None when only one alarm can be meant. shift is the minutes of "half an hour
+    later" (or, below zero, earlier), and then there is no new."""
+    old: When | None
+    new: When | None
+    shift: int = 0
+
+
+@dataclass(frozen=True)
+class Elsewhere:
+    """A request about another room's alarms."""
+    said: object
+    room: str
 
 
 def plain(text):
@@ -139,42 +169,166 @@ def only_day(words):
 SET = re.compile(r'(?:set|create|make|add|start|put on|put)(?: me)?(?: another| new)? alarm(?: up)? (.+)')
 SET_FIRST = re.compile(r'(?:set|create|make|add)(?: me)? (.+) alarm( .+)?')
 WAKE = re.compile(r'wake (?:me|us)(?: up)? (.+)')
-CANCEL = re.compile(r'(?:cancel|delete|remove|clear|get rid of|turn off|switch off)(?: (?:all of|all|both))?(?: (.+?))? alarms?(?: (.+))?')
+CANCEL = re.compile(r'(?:cancel|delete|remove|clear|get rid of|turn off|switch off)(?: (?:all of|all|both|every(?= alarm)))?(?: (.+?))? alarms?(?: (.+))?')
 LIST = re.compile(
     r'(?:what|which|how many) alarms? (?:do i have|have i got|are set|are there|is set)(?: set)?(?: here| in here)?|'
     r'(?:do i have|have i got|are there|is there) (?:any )?alarms?(?: set)?(?: here| in here)?|'
     r'(?:what time|when)(?: is)?(?: next)? alarm(?: is)?(?: set)?(?: for)?|'
     r'(?:what time|when) is alarm set for|(?:what|what is) next alarm|(?:list|tell me)(?: about)?(?: all)? alarms?')
-REPEATS = re.compile(rf'\b(?:every|each|daily|repeat(?:ing)?|recurring|weekly|weekdays?|weekends?|(?:{"|".join(DAYS)})s)\b')
+_DAY = rf'(?:{"|".join(DAYS)})'
+_DAYS = rf'{_DAY}s?(?: (?:and )?{_DAY}s?)*'
+EVERY = re.compile(rf'(?:\bon )?\b(?:every|each)(?: single)? (day|week ?day|work(?:ing)? ?day|weekend|{_DAYS}|{PARTS})\b(?: ({PARTS})\b)?')
+WEEKLY = re.compile(rf'(?:\b(?:on|at) )?\b(daily|week ?days|weekends|week ?day(?= alarm)|weekend(?= alarm)|{_DAY} (?:to|through|until) {_DAY}|{_DAYS})\b(?: ({PARTS})s?\b)?')
+REPEATING = re.compile(r'\b(?:and )?(?:repeat(?:ing|ed)?|recurring)\b(?: it)?')
+OTHER_REPEAT = re.compile(r'\b(?:every|each|weekly|monthly|fortnightly|hourly|yearly)\b')
+ALL_DAYS = tuple(range(7))
+_SPAN = rf'{_DAY} (?:to|through|until) {_DAY}'
+EXCEPT = re.compile(rf'\b(?:except|but not|apart from|other than)(?: for)?(?: on| from)? ({_SPAN}|{_DAYS}|weekends?)\b')
+LIMITED = re.compile(rf'\b(?:except|but not|apart from|other than|starting|beginning|until|unless|from (?:next|tomorrow|{_DAY}))\b')
+
+
+def named_days(words):
+    said = [DAYS.index(d) for d in re.findall(_DAY, words)]
+    if re.fullmatch(_SPAN, words):
+        return [(said[0] + n) % 7 for n in range((said[1] - said[0]) % 7 + 1)]
+    return said
+
+
+def split_days(words):
+    """(the words without the days an alarm repeats on, those days). Raises ValueError with what to tell the user when
+    it is to repeat in some way that is not days of the week."""
+    without = ()
+    if m := EXCEPT.search(words):
+        without = (5, 6) if 'weekend' in m[1] else named_days(m[1])
+        words = ' '.join((words[:m.start()] + ' ' + words[m.end():]).split())
+    marked = REPEATING.search(words)
+    if marked:
+        words = REPEATING.sub(' ', words, count=1)
+    found, days = EVERY.search(words), ()
+    named = found[1] if found else ''
+    if not found and (found := WEEKLY.search(words)):
+        named = found[1]
+        if re.fullmatch(_DAYS, named) and not re.search(rf'{_DAY}s\b', named):
+            if ' ' not in named:
+                found = None  # one day, once
+            elif not marked:
+                raise ValueError(WHICH_DAYS)  # "on Monday and Tuesday": every week, or this one?
+    if found:
+        if not (days := named_days(named)):
+            days = range(5) if re.match('week ?day|work', named) else (5, 6) if 'weekend' in named else ALL_DAYS
+        part = found[2] or (named if re.fullmatch(PARTS, named) else None)
+        words = words[:found.start()] + ' ' + words[found.end():] + (f' in {part}' if part else '')
+    words = ' '.join(words.split())
+    if OTHER_REPEAT.search(words) and not re.search(r'\bevery alarm\b', words) or marked and not found:
+        raise ValueError(WHICH_DAYS)
+    left = tuple(sorted(set(days) - set(without)))
+    if without and not left or days and LIMITED.search(words):
+        raise ValueError(LIMITS if days else WHICH_DAYS)
+    return words, left
+
+
+def place(text, labels, sure=False):
+    """(the words of `plain` without the room, the room). The room is None when none of these was named. sure: it is known
+    to be about an alarm ("I need to get up at 7 in the bedroom")."""
+    words = plain(text)
+    names = '|'.join(sorted((re.escape(plain(n)) for n in labels), key=len, reverse=True))
+    if not names or not sure and not re.search(r'\balarms?\b|\bwake\b|\bsnooze\b', words):
+        return words, None
+    for form in (rf'\b(?:in|for|on) ({names})(?: echo| dot)?(?= |$)', rf'\b({names}) (?=alarm)'):
+        if m := re.search(form, words):
+            return ' '.join((words[:m.start()] + ' ' + words[m.end():]).split()), m[1]
+    return words, None
 
 
 def repeats(words):
     """Whether these words (from `plain`) ask for more than one day."""
-    return bool(REPEATS.search(words)) or len(set(re.findall('|'.join(DAYS), words))) > 1
+    try:
+        return bool(split_days(words)[1])
+    except ValueError:
+        return True
+
+
+SNOOZING = re.compile(r'(?:snooze|snooze alarm|(?:set|put) alarm (?:to|on) snooze)(?: (?:it|that))?(?: (?:for another|for|another) (.+))?|'
+                      r'wake (?:me|us)(?: up)? again in (.+)')
+END_SNOOZE = re.compile(r'(?:cancel|stop|end|turn off) (?:snooze|snoozing|snoozed alarm)')
+SKIP = re.compile(r'skip(?: (.+?))? alarm(?: (.+))?')
+LATER = re.compile(r'(?:move|make|change|shift|push|set)(?: (.+?))? alarm(?: (.+?))??(?: by)? ((?:half )?\d{1,3} (?:minute|hour)) (later|earlier)')
+MOVE = re.compile(r'(?:move|change|shift|switch|push)(?: (.+?))? alarm(?: (.+?))? to (.+)')
+
+
+def minutes_of(words):
+    """"10 minutes" or "half hour" as minutes, or None."""
+    if words in ('half hour', 'half 1 hour'):
+        return 30
+    m = re.fullmatch(r'(\d{1,3}|an?)(?: more)? ?(minutes?|mins?|hours?)?', words)
+    if not m:
+        return 60 if words == 'hour' else 1 if words == 'minute' else None
+    return (int(m[1]) if m[1].isdigit() else 1) * (60 if (m[2] or '').startswith('h') else 1)
+
+
+def told_when(words, days=()):
+    """The alarm that these words name: a time, a day, days it repeats on, or some of those."""
+    words = re.sub(r'^(?:for|on|from|at) ', '', words)
+    if not words:
+        return When(None, days=days) if days else None
+    found = when(words) or only_day(words) or ONLY_NEXT.get(words)
+    return replace(found, days=days) if found and not (days and found.day is not None) else None
+
+
+ONLY_NEXT = {'next': When(None, day='next')}
 
 
 def request(text):
-    """(operation, When or None) of a whole request about alarms, else None. Raises ValueError with what to tell the
-    user for a repeating alarm. Cancelling "all" or "alarms" gives the operation 'cancel_all'."""
+    """(operation, what was said about it) of a whole request about alarms, else None. That is a When or None; for
+    'move' a Move, for 'snooze' the minutes. Raises ValueError with what to tell the user when an alarm is to repeat
+    in a way that alarms cannot. Cancelling "all" or "alarms" gives the operation 'cancel_all'."""
     words = plain(text)
     words = re.sub(r'^(?:alexa )?(?:ok |okay )?(?:(?:could|can|would|will) you )?(?:please )?', '', words)
     words = words.removesuffix(' please')
     if LIST.fullmatch(words):
         return 'list', None
+    if END_SNOOZE.fullmatch(words):
+        return 'cancel', When(None, day='snooze')
+    if m := SNOOZING.fullmatch(words):
+        length = m[1] or m[2]
+        minutes = minutes_of(length) if length else SNOOZE
+        return ('snooze', minutes) if minutes else None
+    if m := LATER.fullmatch(words):
+        old, days = split_days(' '.join(filter(None, (m[1], m[2]))))
+        named, minutes = told_when(old, days), minutes_of(m[3])
+        if not minutes or minutes >= 720 or (old or days) and named is None:
+            return None
+        return 'move', Move(named, None, minutes if m[4] == 'later' else -minutes)
+    if not (CANCEL.match(words) or SKIP.match(words) or MOVE.match(words) or WAKE.match(words) or re.search(r'\balarm\b', words)
+            and re.match(r'(?:set|create|make|add|start|put)\b', words)):
+        return None
+    if m := MOVE.fullmatch(words):
+        old, days = split_days(' '.join(filter(None, (m[1], m[2]))))
+        new, new_days = split_days(m[3])
+        new = when(new)
+        named = told_when(old, days)
+        if not new or (old or days) and named is None:
+            return None
+        return 'move', Move(named, replace(new, days=new_days))
+    words, days = split_days(words)
+    if m := SKIP.fullmatch(words):
+        told = ' '.join(filter(None, m.groups()))
+        found = told_when(told, days)
+        return ('skip', found) if found or not told and not days else None
     if m := CANCEL.fullmatch(words):
         told = ' '.join(filter(None, m.groups()))
-        if not told:
+        if not told and not days:
             return ('cancel_all' if cancels_all(words) else 'cancel'), None
-        found = when(told) or only_day(re.sub(r'^(?:for|on) ', '', told))
-        return ('cancel', found) if found else None
+        found = told_when(told, days)
+        return ('cancel_all' if cancels_all(words) else 'cancel', found) if found else None
     waking = WAKE.fullmatch(words)
     m = waking or SET.fullmatch(words) or SET_FIRST.fullmatch(words)
     if not m:
         return None
-    if repeats(words):
-        raise ValueError(ONE_DAY)
     found = when(' '.join(filter(None, m.groups())))
-    return ('set', replace(found, waking=bool(waking))) if found else None
+    if not found or days and found.day is not None:
+        return None
+    return 'set', replace(found, waking=bool(waking), days=days)
 
 
 def states_a_time(text):
@@ -182,7 +336,7 @@ def states_a_time(text):
 
 
 def cancels_all(text):
-    return bool(re.search(r'\ball\b|\bboth\b|\balarms\b', plain(text)))
+    return bool(re.search(r'\ball\b|\bboth\b|\balarms\b|\bevery alarm\b', plain(text)))
 
 
 def from_model(args, said):
@@ -194,20 +348,38 @@ def from_model(args, said):
         raise ValueError(NO_TIME)
     if found.half is None:
         found = replace(found, half='pm' if found.hour == 12 else 'am')
+    day = model_day(args)
+    # "Today" is what a model fills in when no day was said; the next time the clock shows it is meant then.
+    if day is None or day == 'today' and 'today' not in plain(said):
+        return found
+    return replace(found, day=day)
+
+
+def model_day(args):
+    """The model's day as a When takes it, or None without one."""
     day = plain(str(args.get('day') or ''))
     if day in ('', 'none', 'null'):
-        return found
+        return None
     if m := re.fullmatch(r'(\d{4}) (\d{2}) (\d{2})', day):
         try:
-            return replace(found, day=date(*map(int, m.groups())))
+            return date(*map(int, m.groups()))
         except ValueError as err:
             raise ValueError(NO_TIME) from err
     if not (m := DAY.fullmatch(day)):
         raise ValueError('Say today, tomorrow or a day of the week for the alarm.')
-    # "Today" is what a model fills in when no day was said; the next time the clock shows it is meant then.
-    if m[2] == 'today' and 'today' not in plain(said):
-        return found
-    return replace(found, day=DAYS.index(m[1]) if m[1] else m[2] or m[3])
+    return DAYS.index(m[1]) if m[1] else m[2] or m[3]
+
+
+MONTHS = 'january|february|march|april|may|june|july|august|september|october|november|december'
+SAYS_DAY = re.compile(rf"{DAY.pattern}|\b(?:{MONTHS}|christmas|boxing day|new year|\d{{1,2}}(?:st|nd|rd|th)|day after)\b|\b{_DAY}\b")
+
+
+def said_day(args, words):
+    """The model's day as a When without an hour, but only when the user (words from `plain`) named one."""
+    if (m := DAY.search(words)) and 'day after tomorrow' not in words:
+        return only_day(m[0])
+    day = model_day(args) if SAYS_DAY.search(words) else None
+    return None if day is None else When(None, day=day)
 
 
 # ---- the clock ------------------------------------------------------------------------------
@@ -269,6 +441,61 @@ def next_time(said, now):
     return found
 
 
+def daily_half(said):
+    """The half of the day of an alarm that repeats, where it was not said: seven is the morning, two the afternoon."""
+    return said.half or ('am' if 5 <= said.hour <= 11 or said.waking and said.hour == 4 else 'pm')
+
+
+def label_date(at):
+    """The day an alarm is said to be on: midnight ends the day before."""
+    return at.date() - timedelta(days=1) if (at.hour, at.minute) == (0, 0) else at.date()
+
+
+def next_repeat(days, hour, minute, now, skip=()):
+    """The next time after now that an alarm for hour:minute on these weekdays rings."""
+    first = now.date() - timedelta(days=1)
+    for ahead in range(9 + 7 * (len(skip) + 1)):
+        day = first + timedelta(days=ahead)
+        if day.weekday() not in days or day.isoformat() in skip:
+            continue
+        ring = day + timedelta(days=1) if (hour, minute) == (0, 0) else day
+        at = datetime(ring.year, ring.month, ring.day, hour, minute, tzinfo=now.tzinfo)
+        if at.timestamp() > now.timestamp():
+            return at
+    raise ValueError(NO_TIME)
+
+
+def nearest_half(new, at):
+    """Moving the 11 AM alarm "to one" means 1 PM: the half of the day closer to where the alarm was."""
+    if new.half:
+        return new.half
+    was = at.hour * 60 + at.minute
+
+    def apart(half):
+        minutes = abs((new.hour % 12 + (12 if half == 'pm' else 0)) * 60 + new.minute - was)
+        return min(minutes, 1440 - minutes)
+
+    return min(('am', 'pm'), key=apart)
+
+
+def moved_time(new, at):
+    """Where an alarm at `at` goes when only a clock time was said: the same day, or over midnight when that is close."""
+    hour = new.hour % 12 + (12 if new.half == 'pm' else 0)
+    same = datetime.combine(label_date(at) if (hour, new.minute) != (0, 0) else label_date(at) + timedelta(days=1), at.time(), at.tzinfo)
+    same = same.replace(hour=hour, minute=new.minute, second=0, microsecond=0)
+    close = [t for d in (-1, 0, 1) if abs((t := same + timedelta(days=d)).replace(tzinfo=None) - at.replace(tzinfo=None)) <= timedelta(hours=6)]
+    return min(close, key=lambda t: abs(t.replace(tzinfo=None) - at.replace(tzinfo=None)), default=same)
+
+
+def days_name(days):
+    days = tuple(days)
+    if days == ALL_DAYS:
+        return 'every day'
+    if days == ALL_DAYS[:5]:
+        return 'every weekday'
+    return 'every ' + spoken_list([DAYS[d].title() for d in days])
+
+
 def clock_name(at):
     if (at.hour, at.minute) in ((0, 0), (12, 0)):
         return 'midday' if at.hour else 'midnight'
@@ -299,7 +526,10 @@ def spoken_list(items):
 # ---- the alarms -----------------------------------------------------------------------------
 
 class Alarms:
-    """Every Echo's alarms: {'id', 'device_id' (the voice device that rings), 'at' (a timestamp)}."""
+    """Every Echo's alarms: {'id', 'device_id' (the voice device that rings), 'at' (a timestamp, its next time)}.
+    A repeating one also has 'days' (weekdays), 'clock' ([hour, minute]) and 'skip' (dates it does not ring on), and one
+    made by "snooze" has 'snoozed' and 'of', the clock of the alarm that was put off. rung: when each Echo last rang, and
+    that alarm's clock, kept over a restart so that it can still be snoozed."""
 
     def __init__(self, hass, runtime, store=None, now=None, sleep=asyncio.sleep):
         self.hass, self.runtime, self.sleep = hass, runtime, sleep
@@ -307,12 +537,20 @@ class Alarms:
         self.now = now or dt_util.now
         self.alarms = []
         self.tasks = {}
+        self.rung = {}
+        self.heeded = {}
+        self.locks = {}
+        self.made = None, 0
         self.unschedule = None
         self.ready = self.closed = False
 
     # ---- lifecycle --------------------------------------------------------------------------
     async def async_start(self):
-        saved = ((await self.store.async_load()) or {}).get('alarms') or []
+        stored = (await self.store.async_load()) or {}
+        saved = stored.get('alarms') or []
+        rung = stored.get('rung')
+        self.rung = {d: r for d, r in rung.items() if isinstance(r, list) and len(r) == 3 and all(isinstance(n, (int, float)) for n in r)} \
+            if isinstance(rung, dict) else {}
         self.alarms = [a for a in saved if isinstance(a, dict) and a.get('id') and a.get('device_id')
                        and isinstance(a.get('at'), (int, float))]
         self.ready = True
@@ -330,7 +568,9 @@ class Alarms:
 
     async def save(self):
         sending()
-        await self.store.async_save({'alarms': [dict(a) for a in self.alarms]})
+        now = self.now().timestamp()
+        self.rung = {d: r for d, r in self.rung.items() if now - r[0] <= SNOOZE_AFTER}
+        await self.store.async_save({'alarms': [dict(a) for a in self.alarms], **({'rung': dict(self.rung)} if self.rung else {})})
 
     @callback
     def schedule(self, _now=None):
@@ -341,42 +581,74 @@ class Alarms:
         if self.closed:
             return
         now = self.now().timestamp()
-        for alarm in self.alarms:
+        for alarm in list(self.alarms):  # a task may start, and take its alarm out, before the next one is looked at
             if alarm['at'] <= now and alarm['id'] not in self.tasks:
-                self.tasks[alarm['id']] = self.hass.async_create_background_task(self.ring(alarm), 'Echo Experience alarm')
+                self.tasks[alarm['id']] = self.hass.async_create_background_task(self.ring(alarm, alarm['at']), 'Echo Experience alarm')
         later = [a['at'] for a in self.alarms if a['at'] > now]
         if later:
             self.unschedule = async_track_point_in_utc_time(self.hass, self.schedule, dt_util.utc_from_timestamp(min(later)))
 
     # ---- going off --------------------------------------------------------------------------
-    async def ring(self, alarm):
-        """Kept in storage until it sounds, so a restart in between only makes it late."""
-        name = clock_name(dt_util.as_local(dt_util.utc_from_timestamp(alarm['at'])))
+    async def ring(self, alarm, at):
+        """Kept in storage until it sounds, so a restart in between only makes it late. at is the time it is due for: one
+        that rang together with another has gone on to its next before this starts."""
+        device = alarm['device_id']
+        name = clock_name(dt_util.as_local(dt_util.utc_from_timestamp(at)))
         warned = False
+
+        def waiting():
+            return any(a is alarm for a in self.alarms) and alarm['at'] == at
+
         try:
-            while alarm in self.alarms:
-                late = self.now().timestamp() - alarm['at']
+            while waiting():
+                late = self.now().timestamp() - at
                 if late > LATE_MAX:
                     _LOGGER.error('Echo Experience: the %s alarm never rang; its Echo could not be reached', name)
                     await self.report(alarm, name)
+                    if waiting():
+                        self.over([alarm])
+                        await self.save()
                     break
                 try:
-                    profile = self.runtime.profile_for_device(alarm['device_id'])
-                    if profile is None or match_identity(profile, device_id=alarm['device_id']) is None:
-                        raise ValueError('its Echo is not set up any more')
-                    await self.runtime.start_alarm(profile, alarm['device_id'], f'{name} alarm')
-                    _LOGGER.info('Echo Experience: the %s alarm rings on %s (%d s late)', name, profile['id'], late)
-                    break
+                    async with self.locks.setdefault(device, asyncio.Lock()):
+                        if not waiting():
+                            break  # it rang together with another one for the same time
+                        profile = self.runtime.profile_for_device(device)
+                        if profile is None or match_identity(profile, device_id=device) is None:
+                            raise ValueError('its Echo is not set up any more')
+                        await self.runtime.start_alarm(profile, device, f'{name} alarm')
+                        self.rung[device] = [self.now().timestamp(), *(alarm.get('of') or self.clock(alarm))]
+                        self.heeded.pop(device, None)
+                        _LOGGER.info('Echo Experience: the %s alarm rings on %s (%d s late)', name, profile['id'], late)
+                        self.over([a for a in self.alarms if a['device_id'] == device and a['at'] // 60 == at // 60])
                 except Exception as err:  # noqa: BLE001 - whatever is wrong now may be over in a few seconds
                     if not warned:
                         _LOGGER.warning('Echo Experience: the %s alarm cannot ring yet and is tried again: %s', name, err)
                         warned = True
-                await self.sleep(RETRY)
-            if alarm in self.alarms:
-                self.alarms.remove(alarm)
-                await self.save()
+                    await self.sleep(RETRY)
+                else:
+                    await self.save()
+                    break
         finally:
             self.tasks.pop(alarm['id'], None)
+            if alarm.get('days'):
+                self.schedule()
+
+    def over(self, alarms):
+        """These have had their time: a repeating one goes on to its next, the others are gone."""
+        for alarm in alarms:
+            if alarm.get('days'):
+                alarm['rang'] = label_date(self.local(alarm)).isoformat()
+                self.advance(alarm)
+        self.alarms = [a for a in self.alarms if a.get('days') or not any(a is o for o in alarms)]
+
+    def advance(self, alarm):
+        """On to the next day it repeats on, which can be one within the last hour that still can ring; days that are
+        over need no skipping any more."""
+        now = self.now()
+        alarm['skip'] = [d for d in alarm.get('skip', ()) if d >= (now.date() - timedelta(days=1)).isoformat()]
+        since = max(alarm['at'], now.timestamp() - LATE_MAX)
+        alarm['at'] = next_repeat(alarm['days'], *alarm['clock'], datetime.fromtimestamp(since, now.tzinfo), alarm['skip']).timestamp()
 
     async def report(self, alarm, name):
         try:
@@ -388,100 +660,359 @@ class Alarms:
 
     # ---- requests ---------------------------------------------------------------------------
     def mine(self, p):
-        """This Echo's alarms still to come, soonest first."""
-        now = self.now().timestamp()
-        return sorted((a for a in self.alarms if a['device_id'] in device_ids(p) and a['at'] > now), key=lambda a: a['at'])
+        """This Echo's alarms still to come, soonest first, with any that waits for its Echo to come back."""
+        return sorted((a for a in self.alarms if a['device_id'] in device_ids(p)), key=lambda a: a['at'])
 
     def local(self, alarm):
         return datetime.fromtimestamp(alarm['at'], self.now().tzinfo)
 
+    def clock(self, alarm):
+        at = self.local(alarm)
+        return tuple(alarm['clock']) if alarm.get('days') else (at.hour, at.minute)
+
+    def face(self, alarm):
+        """Its next time as the clock it was set for: 1:30 rings at 2:30 on the night the clocks go forward."""
+        hour, minute = self.clock(alarm)
+        return self.local(alarm).replace(hour=hour, minute=minute)
+
+    def on(self, alarm, day):
+        """A repeating alarm's time on this day."""
+        hour, minute = self.clock(alarm)
+        ring = day + timedelta(days=1) if (hour, minute) == (0, 0) else day
+        return datetime(ring.year, ring.month, ring.day, hour, minute, tzinfo=self.now().tzinfo)
+
+    def told(self, alarm):
+        """ "7 AM tomorrow" or "7 AM every weekday, except tomorrow"."""
+        at, now = self.face(alarm), self.now()
+        if not alarm.get('days'):
+            return describe(at, now)
+        off = [d for d in alarm.get('skip', ()) if date.fromisoformat(d) >= now.date()]
+        without = f", except {spoken_list([self.day_name(date.fromisoformat(d)) for d in off])}" if off else ''
+        return f"{clock_name(at)} {days_name(alarm['days'])}{without}"
+
+    def day_name(self, day):
+        return describe(datetime(day.year, day.month, day.day, 13, tzinfo=self.now().tzinfo), self.now()).removeprefix('1 PM ')
+
     def names(self, alarms):
-        now = self.now()
-        return spoken_list([describe(self.local(a), now) for a in alarms])
+        told = [self.told(a) for a in alarms]
+        if any(', except' in t for t in told[:-1]):
+            return ', and '.join(told)  # "..., except tomorrow, and 7 AM on Friday"
+        return spoken_list(told)
 
     def reply(self, p, status, message):
-        now = self.now()
-        return {'status': status, 'message': message, 'alarms': [describe(self.local(a), now) for a in self.mine(p)],
+        return {'status': status, 'message': message, 'alarms': [self.told(a) for a in self.mine(p)],
                 'note': 'Answer with the message, unchanged.'}
 
-    async def run(self, p, operation, said, origin):
-        """Carry out one request; `said` is a When or None."""
+    async def run(self, p, operation, said, origin, room=None):
+        """Carry out one request; said is what `request` read. room is the name of the room when it is not the one that
+        was asked."""
         if not self.ready or self.closed:
             raise ValueError('Alarms are not available right now.')
+        where = f' in the {room}' if room else ''
         if operation == 'list':
             mine = self.mine(p)
             if not mine:
-                return self.reply(p, 'completed', 'There are no alarms set on this Echo.')
-            return self.reply(p, 'completed', f"There {'is an alarm' if len(mine) == 1 else f'are {len(mine)} alarms'} set for {self.names(mine)}.")
+                return self.none(p, where)
+            return self.reply(p, 'completed', f"There {'is an alarm' if len(mine) == 1 else f'are {len(mine)} alarms'} set{where} for {self.names(mine)}.")
         if operation == 'set':
-            return await self.set(p, said, origin)
-        return await self.cancel(p, said, operation == 'cancel_all')
+            return await self.set(p, said, origin, where)
+        if operation == 'snooze':
+            return await self.snooze(p, said)
+        if operation == 'move':
+            return await self.move(p, said, where)
+        if operation == 'skip':
+            return await self.skip(p, said, where)
+        return await self.cancel(p, said, operation == 'cancel_all', where)
 
-    async def set(self, p, said, origin):
-        if said is None:
+    def none(self, p, where):
+        return self.reply(p, 'completed', f"There are no alarms set{where or ' on this Echo'}.")
+
+    async def change(self, add=(), remove=()):
+        """Take these alarms in and out at once, or leave everything as it was when it cannot be saved."""
+        add = list(add)
+        single = [a for a in add if not a.get('days') and not a.get('snoozed')]
+        gone = [a for a in self.alarms if any(a is r for r in remove) or not a.get('days') and not a.get('snoozed')
+                and any((a['device_id'], a['at']) == (n['device_id'], n['at']) for n in single)]
+        self.alarms = [a for a in self.alarms if not any(a is g for g in gone)] + add
+        try:
+            await self.save()
+        except Exception:
+            self.alarms = [a for a in self.alarms if not any(a is n for n in add)] + gone
+            raise
+        self.schedule()
+
+    def new(self, device_id, at, **more):
+        return {'id': f'{int(at)}-{time.time_ns():x}', 'device_id': device_id, 'at': at, **more}
+
+    async def set(self, p, said, origin, where=''):
+        if said is None or said.hour is None:
             raise ValueError(NO_TIME)
-        now = self.now()
-        at = next_time(said, now)
         target = self.runtime.timer_identity(p, origin)
         if not target:
             raise ValueError('No Echo in this room can ring.')
-        told = describe(at, now)
-        stamp = at.timestamp()
-        if any(a['at'] == stamp for a in self.mine(p)):
-            return self.reply(p, 'completed', f'There is already an alarm for {told}.')
-        alarm = {'id': f'{int(stamp)}-{time.time_ns():x}', 'device_id': target['device_id'], 'at': stamp}
-        self.alarms.append(alarm)
-        try:
-            await self.save()
-        except Exception:
-            self.alarms.remove(alarm)
-            raise
-        self.schedule()
-        return self.reply(p, 'completed', f'Alarm set for {told}.')
+        alarm, mine = self.planned(said, target['device_id']), self.mine(p)
+        there = f"There is already an alarm{where} for "
+        if alarm.get('days'):
+            same = [a for a in mine if a.get('days') and a['clock'] == alarm['clock']]
+            if cover := next((a for a in same if set(a['days']) >= set(alarm['days'])), None):
+                # A model asks for "Saturdays and Sundays" one day at a time; both were in the first.
+                just = self.made[0] == cover['id'] and self.now().timestamp() - self.made[1] < 5
+                return self.reply(p, 'completed', f"{f'Alarm set{where} for ' if just else there}{self.told(cover)}.")
+            # One for some of these days, or a single one for the first of them, would only ring together with it.
+            within = [a for a in same if set(a['days']) <= set(alarm['days'])]
+            if skip := sorted({d for a in within for d in a.get('skip', ())}):
+                alarm = self.planned(said, target['device_id'], skip)
+            await self.change([alarm], within + [a for a in mine if not a.get('days') and not a.get('snoozed') and a['at'] == alarm['at']])
+        else:
+            at = self.local(alarm)
+            for a in mine:
+                if a['at'] == alarm['at'] and not a.get('snoozed') or a.get('days') and tuple(a['clock']) == (at.hour, at.minute) \
+                        and self.rings_on(a, label_date(at)):
+                    return self.reply(p, 'completed', f'{there}{self.told(a)}.')
+            await self.change([alarm])
+        self.made = alarm['id'], self.now().timestamp()
+        return self.reply(p, 'completed', f"Alarm set{where} for {self.told(alarm)}.")
 
-    async def cancel(self, p, said, every):
-        if said is None:
-            # While something sounds, "cancel the alarm" is about that and never about tomorrow's.
-            if ringing := self.runtime.ringing_timers(p):
-                result = await self.runtime.dismiss(p, ringing)
-                if result['status'] == 'dismissed':
-                    return self.reply(p, 'dismissed', STOPPED)
-                if result['status'] != 'not_ringing':
-                    raise ValueError(SOUNDING)
-            elif self.runtime.dot_ringing(p):
+    def planned(self, said, device_id, skip=(), after=None):
+        now = after or self.now()
+        if not said.days:
+            return self.new(device_id, next_time(said, now).timestamp())
+        clock = [said.hour % 12 + (12 if daily_half(said) == 'pm' else 0), said.minute]
+        return self.new(device_id, next_repeat(said.days, *clock, now, skip).timestamp(), days=list(said.days), clock=clock, skip=list(skip))
+
+    async def quiet(self, p):
+        """Silence an alarm that is sounding. True when one was. Raises ValueError when it goes on."""
+        if ringing := self.runtime.ringing_timers(p):
+            if not (ringing := [t for t in ringing if is_alarm(t.get('name'))]):
+                raise ValueError('A timer is sounding. Say stop to silence it.')
+            result = await self.runtime.dismiss(p, ringing)
+            if result['status'] not in ('dismissed', 'not_ringing'):
                 raise ValueError(SOUNDING)
+            return result['status'] == 'dismissed'
+        for _ in range(4):
+            if not self.runtime.dot_ringing(p):
+                return False
+            await self.sleep(0.5)  # the wake word has only just silenced it
+        raise ValueError(SOUNDING)
+
+    async def snooze(self, p, minutes):
+        now = self.now().timestamp()
+        rang = max(((r[0], d, r[1:]) for d, r in self.rung.items() if d in device_ids(p) and now - r[0] <= SNOOZE_AFTER), default=None)
+        if rang is None:
+            raise ValueError(NO_SNOOZE)
+        if not 1 <= minutes <= SNOOZE_MAX:
+            raise ValueError('An alarm can be snoozed for up to two hours.')
+        await self.quiet(p)
+        alarm = self.new(rang[1], int(self.now().timestamp()) + minutes * 60, snoozed=True, of=rang[2])
+        await self.change([alarm], [a for a in self.mine(p) if a.get('snoozed')])
+        return self.reply(p, 'completed', f'Snoozed until {clock_name(self.local(alarm))}.')
+
+    async def skip(self, p, said, where=''):
         mine = self.mine(p)
         if not mine:
-            return self.reply(p, 'completed', 'There are no alarms set on this Echo.')
-        chosen = mine
-        if said is not None:
-            chosen = [a for a in mine if self.means(said, self.local(a))]
-            if not chosen:
-                raise ValueError(f"There is no alarm for {'then' if said.hour is None else 'that time'}. There {'is one' if len(mine) == 1 else 'are alarms'} for {self.names(mine)}.")
-        if len(chosen) > 1 and not every:
-            raise ValueError(f'There are alarms for {self.names(chosen)}. Say which one to cancel, or cancel all alarms.')
+            return self.none(p, where)
+        if said is None or said.day == 'next':
+            soonest = min(mine, key=lambda a: a['at'])
+            chosen = [(soonest, label_date(self.local(soonest)) if soonest.get('days') else None)]
+        else:
+            chosen = self.chosen(mine, said)
+        self.one_of(chosen, mine, 'skip', said)
+        alarm, day = chosen[0]
+        if not alarm.get('days'):
+            return await self.cancel(p, said, False, where, [alarm])
+        if day is None:
+            day = label_date(self.local(alarm))
+        return self.reply(p, 'completed', await self.leave_out(alarm, day))
+
+    def since(self, alarm):
+        """Where to look for its next times from: not before the one it waits for, which can be later than the clock alone
+        would say (it rang this morning and was moved to tonight, from tomorrow on)."""
+        now = self.now()
+        return max(now, self.local(alarm) - timedelta(seconds=1))
+
+    def without(self, alarm, *days):
+        changed = {**alarm, 'skip': sorted({*alarm.get('skip', ()), *(d.isoformat() for d in days)})}
+        # One that is due and waits for its Echo still rings, unless it is for one of these days.
+        if alarm['at'] > self.now().timestamp() or label_date(self.local(alarm)) in days:
+            changed['at'] = next_repeat(alarm['days'], *alarm['clock'], self.since(alarm), changed['skip']).timestamp()
+        return changed
+
+    async def leave_out(self, alarm, day, add=()):
+        """This repeating alarm does not ring on that day."""
+        changed = self.without(alarm, day)
+        # Another one for the same time that day would still ring.
+        others = [a for a in self.alarms if a is not alarm and a['device_id'] == alarm['device_id'] and a.get('days')
+                  and a['clock'] == alarm['clock'] and self.rings_on(a, day)]
+        await self.change([changed, *(self.without(a, day) for a in others), *add], [alarm, *others])
+        clock = clock_name(self.face(alarm))
+        again = f' It rings again at {describe(self.face(changed), self.now())}.' if changed['at'] != alarm['at'] else ''
+        return f'The {clock} alarm will not ring {self.day_name(day)}.{again}'
+
+    async def move(self, p, said, where=''):
+        mine = [a for a in self.mine(p) if not a.get('snoozed')]
+        if not mine:
+            return self.none(p, where)
+        chosen = self.chosen(mine, said.old) if said.old else [(a, None) for a in mine]
+        self.one_of(chosen, mine, 'move', said.old)
+        alarm, day = chosen[0]
+        device, days, skip, now = alarm['device_id'], tuple(alarm.get('days', ())), alarm.get('skip', ()), self.now()
+        at = self.on(alarm, day) if day else self.face(alarm)
+        new = said.new and replace(said.new, half=nearest_half(said.new, at))
+        if new and (new.days or not days and new.day is not None):
+            add = self.planned(new, device, skip)
+            await self.change([add], [alarm])
+        elif days and (day or new and new.day is not None):
+            # One day of a repeating alarm: that day is left out and gets an alarm of its own.
+            named = new.day if new else None
+            leave = day or self.rings_on(alarm, named)
+            if named is not None:
+                to = next_time(new, now)
+                if day is None and leave != label_date(to):
+                    leave = None  # it was left out already; next week's stays
+            else:
+                to = moved_time(new, at) if new else at + timedelta(minutes=said.shift)
+            if to.timestamp() <= now.timestamp():
+                raise ValueError('That time has already passed.')
+            add = self.new(device, to.timestamp())
+            if leave is None:
+                await self.change([add])
+                return self.reply(p, 'completed', f'Alarm{where} set for {self.told(add)}. The one for {self.told(alarm)} stays.')
+            await self.leave_out(alarm, leave, [add])
+        else:
+            to = moved_time(new, at) if new else at + timedelta(minutes=said.shift)
+            if days:
+                over = (label_date(to) - label_date(at)).days  # 11:50 PM on Fridays, 20 minutes later, is Saturdays
+                turned = tuple(sorted((d + over) % 7 for d in days))
+                skip = [(date.fromisoformat(d) + timedelta(days=over)).isoformat() for d in skip]
+                # One that rang this morning does not ring again an hour later because it was moved.
+                after = datetime.combine(label_date(at), datetime.min.time(), now.tzinfo) \
+                    if alarm.get('rang') == now.date().isoformat() and label_date(to) == label_date(at) and label_date(at) > now.date() else now
+                add = self.planned(When(to.hour % 12 or 12, to.minute, 'pm' if to.hour >= 12 else 'am', days=turned), device, skip, max(after, now))
+                add.update({'rang': alarm['rang']} if alarm.get('rang') else {})
+            else:
+                if to.timestamp() <= now.timestamp():
+                    raise ValueError('That time has already passed.')
+                add = self.new(device, to.timestamp())
+            await self.change([add], [alarm])
+        return self.reply(p, 'completed', f'Alarm{where} moved to {self.told(add)}.')
+
+    async def cancel(self, p, said, every, where='', chosen=None):
+        mine = self.mine(p)
+        snoozed = [a for a in mine if a.get('snoozed')]
+        if said is None and chosen is None:
+            # While something sounds, "cancel the alarm" is about that and never about tomorrow's.
+            sounding = f'The alarm{where} is sounding. Say stop there to silence it.' if where else SOUNDING
+            if ringing := self.runtime.ringing_timers(p):
+                result = await self.runtime.dismiss(p, ringing)
+                if result['status'] not in ('dismissed', 'not_ringing'):
+                    raise ValueError(sounding)
+                if result['status'] == 'dismissed' and not (every and mine):
+                    self.heed(p)
+                    return self.reply(p, 'dismissed', STOPPED)
+            elif self.runtime.dot_ringing(p):
+                raise ValueError(sounding)
+            if not every and not where and not snoozed and mine and self.heed(p):
+                return self.reply(p, 'dismissed', f"The alarm has stopped. The {'one' if len(mine) == 1 else 'ones'} for {self.names(mine)} "
+                                                  f"{'is' if len(mine) == 1 else 'are'} still set.")
+        if not mine:
+            return self.none(p, where)
+        if chosen is None:
+            chosen = mine
+            if said is not None and said.day == 'snooze' or said is None and not every and snoozed:
+                if not snoozed:
+                    raise ValueError('No alarm is snoozed.')
+                chosen = snoozed  # what was just put off, not tomorrow's
+            elif said is not None:
+                found = self.chosen(mine, said)
+                if not every or not found:
+                    self.one_of(found, mine, 'cancel', said)
+                days = [(a, d) for a, d in found if d]
+                whole = [a for a, d in found if not d]
+                if len({(self.clock(a), d) for a, d in found}) == 1 and days:
+                    return self.reply(p, 'completed', await self.leave_out(*found[0]))
+                if days:
+                    told = spoken_list([describe(self.on(a, d), self.now()) for a, d in days] + [self.told(a) for a in whole])
+                    await self.change([self.without(a, d) for a, d in days], [a for a, _ in found])
+                    return self.reply(p, 'completed', f'Cancelled the alarms{where} for {told}.')
+                # What was put off from one of these goes with it.
+                clocks = [self.clock(a) for a in whole]
+                chosen = whole + [a for a in snoozed if said.day in (None, 'today') and tuple(a.get('of', ())) in clocks and not any(a is w for w in whole)]
+            elif len(mine) > 1 and not every:
+                raise ValueError(f'There are alarms for {self.names(mine)}. Say which one to cancel, or cancel all alarms.')
         told = self.names(chosen)
-        kept, self.alarms = self.alarms, [a for a in self.alarms if a not in chosen]
-        try:
-            await self.save()
-        except Exception:
-            self.alarms = kept
-            raise
-        self.schedule()
-        return self.reply(p, 'completed', f"Cancelled the alarm{'s' if len(chosen) > 1 else ''} for {told}.")
+        await self.change((), chosen)
+        return self.reply(p, 'completed', f"Cancelled the alarm{'s' if len(chosen) > 1 else ''}{where} for {told}.")
+
+    def heed(self, p):
+        """Whether an alarm rang here just now and "cancel" has not been said about it yet; after this it has."""
+        now, found = self.now().timestamp(), False
+        for device in device_ids(p):
+            rang = self.rung.get(device)
+            if rang and now - rang[0] <= JUST_RANG and self.heeded.get(device) != rang[0]:
+                self.heeded[device], found = rang[0], True
+        return found
+
+    def one_of(self, chosen, mine, verb, said):
+        if not chosen:
+            asked = 'then' if said and said.hour is None else 'that time'
+            raise ValueError(f"There is no alarm for {asked}. There {'is one' if len(mine) == 1 else 'are alarms'} for {self.names(mine)}.")
+        if len({(self.clock(a), d) for a, d in chosen}) == 1 and chosen[0][1]:
+            return  # two that ring together on the day that is meant: `leave_out` takes both
+        if len(chosen) > 1:
+            more = ', or cancel all alarms' if verb == 'cancel' else ''
+            raise ValueError(f'There are alarms for {self.names([a for a, _ in chosen])}. Say which one to {verb}{more}.')
+
+    def chosen(self, mine, said):
+        """The alarms these words can mean, each with the day when only that day of a repeating alarm is meant."""
+        if said.day == 'next':
+            soonest = min(mine, key=lambda a: a['at'])
+            return [(soonest, label_date(self.face(soonest)) if soonest.get('days') else None)]
+        found = []
+        for alarm in mine:
+            days = tuple(alarm.get('days', ()))
+            at = self.face(alarm)
+            if not days:
+                if not said.days and self.means(said, at):
+                    found.append((alarm, None))
+            elif said.days:
+                if said.days == days and self.same_clock(said, at):
+                    found.append((alarm, None))
+            elif self.same_clock(said, at):
+                if said.day is None:
+                    found.append((alarm, None))
+                elif day := self.rings_on(alarm, said.day):
+                    found.append((alarm, day))
+        # "The 7 AM alarm" is also the one that was put off at 7.
+        return found or [(a, None) for a in mine if a.get('of') and said.hour is not None and said.day in (None, 'today') and not said.days
+                         and self.same_clock(said, self.local(a).replace(hour=a['of'][0], minute=a['of'][1]))]
+
+    def rings_on(self, alarm, day):
+        """The date of a repeating alarm's next time on the day that was named, or None when it does not ring then."""
+        today = self.now().date()
+        named = day if isinstance(day, date) else today + timedelta(days=1) if day == 'tomorrow' else today if isinstance(day, str) else None
+        skip = list(alarm.get('skip', ()))
+        for _ in range(8):
+            at = next_repeat(alarm['days'], *alarm['clock'], self.since(alarm), skip)
+            found = label_date(at)
+            if named is None and (found - today).days > 7:
+                return None  # that day is left out already, and next week's was not meant
+            if found == named or named is None and found.weekday() == day:
+                return found
+            skip.append(found.isoformat())
+        return None
+
+    def same_clock(self, said, at):
+        return (said.hour is None or (said.hour % 12, said.minute) == (at.hour % 12, at.minute)) and (
+            not said.half or said.half == ('pm' if at.hour >= 12 else 'am'))
 
     def means(self, said, at):
         """Whether a spoken time is this alarm's: the clock, the half of the day if said, and the day if said."""
-        if said.hour is None:
-            said = replace(said, hour=at.hour % 12 or 12, minute=at.minute)
-        if (said.hour % 12, said.minute) != (at.hour % 12, at.minute):
-            return False
-        if said.half and said.half != ('pm' if at.hour >= 12 else 'am'):
+        at = at.replace(second=0, microsecond=0)
+        if not self.same_clock(said, at):
             return False
         if said.day is None:
             return True
-        half = 'pm' if at.hour >= 12 else 'am'
         try:
-            return next_time(replace(said, half=half), self.now()) == at
+            return next_time(replace(said, hour=at.hour % 12 or 12, minute=at.minute, half='pm' if at.hour >= 12 else 'am'), self.now()) == at
         except ValueError:
             return False

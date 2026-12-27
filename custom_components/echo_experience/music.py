@@ -212,6 +212,11 @@ async def resolve_music(search, query, kind, artist='', album='', version=''):
                 return {'status': 'needs_clarification', 'choices': choices[:5],
                         'question': 'Did you mean the song or album, and which version?',
                         'note': 'Use the returned choices to ask one short clarification. Nothing has been queued.'}
+            # "Christmas songs by Michael Bublé" is his album "Christmas".
+            if (bare := re.sub(r'\s+(?:songs?|music|tunes?)$', '', query.strip(), flags=re.I)) != query.strip():
+                named = await resolve_music(search, bare, 'album', artist, '', version)
+                if named['status'] == 'matched':
+                    return {**named, 'media_type': 'album'}
             return {'status': 'not_found',
                     'message': 'No matching song or album by that artist was found. Nothing has been queued.'}
     if kind not in RESULT_KEYS:
@@ -242,6 +247,31 @@ async def resolve_music(search, query, kind, artist='', album='', version=''):
                         'note': 'Ask one short question using these choices. Nothing has been queued.'}
     return {'status': 'not_found',
             'message': 'No confident match was found. Ask for the artist or the exact title. Nothing has been queued.'}
+
+
+OTHER_KIND = {'track': 'album', 'album': 'track'}
+KIND_SAID = re.compile(r'\b(?:songs?|tracks?|singles?|tunes?|albums?|records?|lps?|eps?)\b', re.I)
+
+
+async def resolve_other_kind(search, query, kind, spoken, artist='', album='', version=''):
+    """The album of that exact name when no song has it, or the song when no album has.
+
+    "Play Appetite for Destruction by Guns N' Roses" does not say which it is, and the model has to name one. Whoever
+    did say "the song" or "the album" gets that or nothing.
+    """
+    if kind not in OTHER_KIND or album or not spoken or KIND_SAID.search(spoken):
+        return None
+    result = await resolve_music(search, query, OTHER_KIND[kind], artist, '', version)
+    return {**result, 'media_type': OTHER_KIND[kind]} if result['status'] == 'matched' else None
+
+
+NOT_NAMES = set('alexa play put on shuffle please can could would you i we want to hear listen the a an some me my in here now song '
+                'track tune single album record music thanks'.split())
+
+
+def artist_unsaid(spoken, query):
+    """True when the request holds nothing beside the title, so an artist that came with it is the model's guess."""
+    return bool(spoken and query) and not set(words(spoken).split()) - set(words(query).split()) - NOT_NAMES
 
 
 STATION_WORDS = ('radio', 'station')

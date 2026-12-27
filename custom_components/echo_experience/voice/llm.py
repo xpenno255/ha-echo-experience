@@ -9,6 +9,7 @@ import asyncio
 from dataclasses import dataclass, field, replace
 import json
 import logging
+import re
 
 try:
     from probatio import to_openapi as convert
@@ -21,8 +22,9 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er, llm, template
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
+from .. import offline
 from ..core import said_seconds
-from . import answers
+from . import answers, twofold
 
 _LOGGER = logging.getLogger(__name__)
 FORK = "extended_openai_conversation"
@@ -41,6 +43,25 @@ FAILED_OPENINGS = ("The action failed.", "That action failed.")
 # this. It is not said every time: it makes the model read out a poor search result when it knows the answer.
 NUDGE = ("Do not call any more tools. Answer now, in one or two short sentences, from the results "
          "above; if they do not settle it, say what they show.")
+# "I've updated your alarm to skip this Tuesday." with no tool called (26 December 2026): nothing had been done.
+CLAIM = re.compile(
+    r"\bI(?:['\u2019]ve| have|['\u2019]ll| will)(?: now| just| also)? (?:set|updated?|changed?|moved?|skip(?:ped)?|cancel(?:l?ed)?|add(?:ed)?|"
+    r"turn(?:ed)?|switch(?:ed)?|start(?:ed)?|stop(?:ped)?|paused?|resumed?|boost(?:ed)?|put|adjust(?:ed)?|removed?|deleted?|scheduled?|"
+    r"open(?:ed)?|play(?:ed)?|dim(?:med)?|increased?|decreased?|raised?|lower(?:ed)?|call|noted?|made a note|remember(?:ed)?)\b|"
+    r"\bI (?:won['\u2019]t|will not) (?:set|ring)\b|"
+    r"\bI(?: just| now| also)? (?:set|updated|changed|moved|skipped|cancell?ed|added|turned|switched|started|stopped|paused|resumed|boosted|adjusted|removed|snoozed|opened|dimmed) (?!.*\b(?:earlier|ago|yesterday|last)\b)|"
+    r"\bI(?:['\u2019]ve| have) snoozed\b|^\W*(?:all )?done\b\W*$|"
+    r"\byour (?:\w+ ){0,2}(?:alarm|timer|reminder)s? (?:is|are|has been|have been) (?:now )?(?:set|moved|changed|cancell?ed|snoozed|updated|skipped)\b|"
+    r"\b(?:the|your) (?:[\w']+ ){0,3}(?:alarm|timer|lights?|heating|tv|television|music|volume|boost) (?:has|have) been (?:now )?(?:turned|switched|set|moved|changed|cancell?ed|updated|skipped|snoozed|paused|stopped|started|resumed|adjusted|dimmed|boosted|muted)\b", re.I)
+# Tools that only work something out on the way to doing it: "no alarm on Tuesday" needs the date first.
+STEPS = {"calculate", "unit_convert", "calendar_day_info"}
+NOTHING_DONE = ("Nothing has been done: you did not call a tool. If a tool can do what was asked, call it now. If none can, "
+                "say in one short sentence that you cannot do it. Never say that something was done.")
+# "Turn off the lights and add milk to the shopping list" ended after the lights, with "OK.".
+MORE = ("That did one part of the request. Another part has not been done or answered. Do not repeat what is done. If a tool can do "
+        "the other part, call it now; otherwise answer that part in one or two short sentences, or say that you cannot do it. "
+        "Never say that something was done without a tool.")
+NOT_DONE = "Sorry, I haven't done that. Could you say it another way?"
 # Tools that only look. Everything else may change the house and is sent once, by the owner.
 READS = {"echo_weather", "echo_convert", "echo_guide", "search_web", "calculate", "unit_convert", "calendar_day_info",
          "get_weather_forecast", "search_wikipedia"}
@@ -168,11 +189,20 @@ async def run_services(hass, args, names, context):
         if not hass.services.has_service(item.get("domain", ""), item.get("service", "")):
             return {"error": "That action does not exist."}
         calls.append((item["domain"], item["service"], {**data, "entity_id": ids}))
-    for call in calls:
+    missing = []
+    for domain, service, data in calls:
+        # Home Assistant skips a device that is offline and reports success.
+        off = [i for i in data["entity_id"] if offline.is_offline(hass, i)]
+        missing += off
+        if len(off) == len(data["entity_id"]):
+            continue
         try:
-            await hass.services.async_call(*call, blocking=True, context=context)
+            await hass.services.async_call(domain, service, data, blocking=True, context=context)
         except HomeAssistantError as err:
             return {"error": str(err)}
+    if missing:
+        said = offline.sentence(hass, missing)
+        return {"error": said, "say": said}
     return {"success": True} if calls else {"error": "Nothing was asked for."}
 
 
@@ -280,9 +310,14 @@ def rambling(text):
     return len(text) > LONGEST or (len(tail) == 40 and text.count(tail) >= 3)
 
 
+def bare(args):
+    """The arguments that make a call another one: not what was left empty, or where it is when it was not said before."""
+    return {k: v for k, v in args.items() if v not in (None, "") and k not in ("room", "tv", "speaker")}
+
+
 def _outcome(turn):
     """What to say when the model says nothing. A command is only said to be done when all of it was accepted."""
-    return answers.DONE if turn.done else FAILED if turn.claims else STUCK
+    return answers.DONE if turn.done and not turn.failed else FAILED if turn.claims or turn.failed else STUCK
 
 
 class Brain:
@@ -324,15 +359,16 @@ class Brain:
         names = {r["entity_id"] for r in rows}
         asked = 0
 
-        async def ask(*, tools, nudge=False):
+        async def ask(*, tools, nudge=None):
             nonlocal asked
             asked += 1
             step = f"model_{asked}"
-            messages = as_messages(log.content) + ([{"role": "user", "content": NUDGE}] if nudge else [])
+            messages = as_messages(log.content) + ([{"role": "user", "content": nudge}] if nudge else [])
             turn.mark(step)
             first = lambda: turn.mark(step + "_first")
             try:
-                if stream and not tools:
+                # After a tool that refused, the answer is looked at before any of it is spoken.
+                if stream and not tools and (turn.touched or not turn.failed):
                     return Message(await self._streamed(agent_id, turn, log, settings, messages, specs, first), [])
                 return await self.client.ask(settings, messages, specs, tools=tools, first=first)
             finally:
@@ -341,18 +377,37 @@ class Brain:
         # With the tools. Once more only when a call was refused and nothing at all has been changed.
         for _ in range(2):
             message = await ask(tools=True)
+            if not message.calls and not turn.touched and CLAIM.search(message.text or ""):
+                _LOGGER.warning("Turn %s: the model said it did something and had not", turn.number)
+                message = await ask(tools=True, nudge=NOTHING_DONE)
+                if not message.calls and CLAIM.search(message.text or ""):
+                    return NOT_DONE
             if not message.calls:
                 return reworded(message.text).strip() or _outcome(turn)
             results = await self._run(agent_id, turn, log, context, specs, names, own, message)
             said = [answers.sentence(*r) for r in results]
             if all(s is not None for s in said):
-                return answers.joined(said)
-            if turn.touched or not any(failed for *_, failed in results):
+                if not twofold.more(request.text, len(results)):
+                    return answers.joined(said)
+                message = await ask(tools=True, nudge=MORE)
+                message.calls = [c for c in message.calls if (c[1], bare(c[2])) not in [(n, bare(a)) for n, a, *_ in results]]
+                if not message.calls:
+                    rest = reworded(message.text or "").strip()
+                    return answers.joined([*said, twofold.REST if not rest or CLAIM.search(rest) else rest])
+                said += [answers.sentence(*r) for r in await self._run(agent_id, turn, log, context, specs, names, own, message)]
+                if all(s is not None for s in said):
+                    return answers.joined(said)
+                break
+            # Something was only looked up, and the request also switches something: that is still to do.
+            if turn.touched or not any(failed or name in STEPS for name, *_, failed in results) and not twofold.power_parts(request.text):
                 break
         # The answer in words, asked for once more if it comes back empty.
-        for nudge in (False, True):
+        for nudge in (None, NUDGE):
             message = await ask(tools=False, nudge=nudge)
             if text := reworded(message.text).strip():
+                if not turn.touched and not turn.spoken and CLAIM.search(text):
+                    _LOGGER.warning("Turn %s: the model said it did something and had not", turn.number)
+                    return NOT_DONE
                 return text
         return _outcome(turn)
 
@@ -412,6 +467,7 @@ class Brain:
                 data, failed = await self._one(turn, log, context, names, own, call)
             log.async_add_assistant_content_without_tools(conversation.ToolResultContent(
                 agent_id=agent_id, tool_call_id=call.id, tool_name=name, result=llm.ToolResult(data=data, error=failed)))
+            turn.failed = turn.failed or failed
             out.append((name, call.tool_args, data, failed))
         return out
 

@@ -1,5 +1,36 @@
 # Changes
 
+## 0.34.0 - TV apps and inputs, and alarms that repeat
+
+- "Put YouTube on", "switch the TV to HDMI 4", "put iPlayer on the living room TV": opens an app or an input. A TV that is off is turned on first. The TV's own list decides what there is, and what it does not have is said. A SHIELD on the TV is woken with its input.
+- "Pause the TV", "resume the film", "turn the TV up", "mute the TV". When the TV plays through speakers, the speakers of its room are turned up, down or off instead.
+- An alarm can repeat: "every day", "every weekday", "at weekends", "every Monday and Friday". "Skip tomorrow's alarm" leaves out one day.
+- "Snooze", with or without a length, within half an hour of an alarm ringing. Without one it is ten minutes.
+- "Move my alarm to 7:30", "make my alarm half an hour later". One day of a repeating alarm can be moved by itself.
+- "Set an alarm for 7 AM in the bedroom" from any room, and the same for listing, moving and cancelling.
+- "Turn the heating up to 21", "set the bedroom heating to 18 degrees", "turn the heating down": set by rule in every room, and the new setting is said. It holds until the heating's own next change.
+- "Boost the hot water for half an hour" and "give me thirty minutes of hot water" always start a boost, and say how long it runs when that is not what was asked.
+- "Pause" and "play" alone are about the TV when it is on in the room and no music plays there.
+- Two or three requests in one: "turn off the lights and stop the music", "turn off the hall and landing lights".
+- "Turn off the lights and tell me a joke": the lights part is done and the rest is answered. It failed, or the rest was left out.
+- Asking for more than the alarms can do says so ("every day starting on Monday"); "every day except Sunday" works.
+- "Play Christmas songs by Michael Bublé" finds the album "Christmas".
+- Two alarms at the same time in different rooms: the second could be left out. Both ring. Alarms that overlap on one Echo ring once.
+- "Cancel the alarm" just after one rang is about that one, and no longer removes the next one. "Cancel all alarms for tomorrow" works.
+- What is a question, or meant for later ("put Netflix on at 8"), is not done at once when the language model takes it for a request.
+- Going back to 0.33.1: a repeating alarm then rings once and is gone.
+- When the language model says that it did something and had not, it is told so and gets one more try. If it still did nothing, the Echo says that.
+- Restart Core after installing.
+
+## 0.33.2 - Says what is offline, finds albums by name, and the wind in miles per hour
+
+- A light, TV or speaker that cannot be reached is named: "The Christmas tree lights are offline." Before, the answer was "Something went wrong.", and some requests were confirmed although Home Assistant had left the device out. The other devices of the same request are still switched.
+- "Play Appetite for Destruction by Guns N' Roses" plays the album. It was taken for a song and not found unless "the album" was said. When no song has that exact name an album that has is played, and the other way round, unless the request says which it is.
+- "Play the top songs by Queen" plays the artist's 25 most popular songs, most popular first, in the order Music Assistant ranks them. "Top ten", "most popular", "best" and "biggest hits" work too, as does "Queen's top songs", and "shuffle" mixes them. "Greatest hits" is still an album when there is one. When there is no list that is said, and nothing else is played.
+- "Play Appetite for Destruction" plays the album even when the language model adds an artist nobody named, which could be the wrong one. What the library has by that title is looked for first.
+- "Is it windy outside?" gives the wind in miles per hour, whatever unit the weather provider uses. The unit was not passed on, so 13 km/h was sometimes read out as 13 mph.
+- Restart Core after installing.
+
 ## 0.33.1 - Days until a date next year
 
 - "How many days until the 1st of March?" could be answered with the days since the last one, when the date had already gone by this year. The coming date is now given as well, and what is past is called past.

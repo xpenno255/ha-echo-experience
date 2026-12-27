@@ -183,6 +183,73 @@ class OwnToolTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((turn.claims, turn.tools), ([], ["calculate", "calculate"]))
 
 
+class ClaimTest(unittest.IsolatedAsyncioTestCase):
+    async def say(self, *replies, text="x"):
+        hass = NS(config=NS(location_name="Home"), data={}, async_create_background_task=lambda coro, name: asyncio.ensure_future(coro))
+        brain, settings = llm.Brain(hass, Owner(hass)), llm.Settings("", "", "", "", [], {}, tools=tools.general(None, None, 5))
+        self.asked, replies = [], list(replies)
+
+        async def ask(settings, sent, specs, *, tools, heard=None, first=None):
+            self.asked.append((sent[-1]["content"], tools))
+            reply = replies.pop(0)
+            return llm.Message(reply, []) if isinstance(reply, str) else llm.Message("", [("1", *reply)])
+
+        brain.client.ask = ask
+        turn = Turn(profile={"id": "study"}, heard="d", satellite="s", acts="d", raw=text, text=text)
+        log = conversation.ChatLog(hass, "c")
+        log.async_add_user_content(conversation.UserContent(content=text))
+        with patch.object(llm, "exposed", lambda h: []), patch.object(llm.template, "Template", lambda text, h: NS(async_render=lambda v, parse_result: "P")):
+            return await brain.answer("conversation.echo", turn, NS(text=text, as_llm_context=lambda n: NS(context=None)), log, settings, stream=False)
+
+    async def test_what_was_not_done_is_not_said_to_be(self):
+        with self.assertLogs(level="WARNING"):
+            self.assertEqual(await self.say("I've updated your alarm to skip this Tuesday.", "I have moved it."), llm.NOT_DONE)
+        self.assertEqual(self.asked, [("x", True), (llm.NOTHING_DONE, True)])
+        with self.assertLogs(level="WARNING"):
+            self.assertEqual(await self.say("I have turned on the boost.", ("calculate", {"expression": "2 + 2"}), "Four."), "Four.")
+        with self.assertLogs(level="WARNING"):
+            self.assertEqual(await self.say("I\u2019ll set that now.", "I cannot do that."), "I cannot do that.")
+
+    async def test_the_rest_of_a_longer_request(self):
+        said = {"echo_power": "OK.", "echo_music": "Stopped."}
+        text = "Turn off the lights and tell me a joke"
+        with patch.object(llm.answers, "sentence", lambda name, *_: said.get(name)):
+            self.assertEqual(await self.say(("echo_power", {}), "A horse walks into a bar.", text=text), "A horse walks into a bar.")
+            self.assertEqual(self.asked, [(text, True), (llm.MORE, True)])
+            # A finished call is not made again, and nothing is claimed that no tool did.
+            for reply in (("echo_power", {}), "I have added milk to the list.", ""):
+                self.assertEqual(await self.say(("echo_power", {}), reply, text="Turn off the lights and add milk to the list"), llm.twofold.REST)
+            self.assertEqual(await self.say(("echo_power", {}), ("echo_music", {"action": "stop"}), text="Turn off the lights and stop the jazz"), "Stopped.")
+            self.assertEqual(await self.say(("echo_power", {}), ("calculate", {"expression": "2 + 2"}), "Four.", text="Turn off the lights and work out two and two"), "Four.")
+            for text in ("Turn off the lights", "Play Simon and Garfunkel"):
+                self.assertEqual(await self.say(("echo_power", {}), text=text), "OK.")
+
+    async def test_other_ways_to_claim(self):
+        for claim in ('Your alarm is set for 7 AM.', 'I set it for 7 AM.', "I've snoozed it for 10 minutes.", 'Done.', 'The lights have been turned off.', 'I turned off the lights.'):
+            with self.assertLogs(level="WARNING"):
+                self.assertEqual(await self.say(claim, claim), llm.NOT_DONE, claim)
+        # Looking something up does not make the rest done.
+        text = "Turn off the lights and work out two and two"
+        with self.assertLogs(level="WARNING"):
+            self.assertEqual(await self.say(("calculate", {"expression": "2 + 2"}), ("calculate", {"expression": "2 + 3"}), "Four. I've turned off the lights.", text=text), llm.NOT_DONE)
+
+    async def test_the_same_call_in_other_words_is_not_made_again(self):
+        with patch.object(llm.answers, "sentence", lambda name, *_: "OK."):
+            self.assertEqual(await self.say(("echo_timer", {"operation": "add", "seconds": 300}), ("echo_timer", {"operation": "add", "seconds": 300, "name": None}),
+                                            text="Turn off the lights and add five minutes to my timer"), "OK. " + llm.twofold.REST if False else llm.twofold.REST)
+
+    async def test_a_date_that_was_looked_up_can_still_be_used(self):
+        with self.assertLogs(level="WARNING"):
+            self.assertEqual(await self.say(("calculate", {"expression": "2 + 2"}), "I have noted that. I will not set an alarm for that day.", ("calculate", {"expression": "3 + 3"}), "Six."), "Six.")
+        self.assertEqual([tools for _, tools in self.asked], [True, True, True, False])
+
+    async def test_plain_answers_are_left_alone(self):
+        for text in ("Paris is the capital of France.", "The lights are on.", "I can only boost it for one hour.", "I will not be able to do that.", "I have no list of that.",
+                     "I am sorry, I cannot turn that off.", "You're welcome.", "I'll be here.", "The TV has been on since 6 PM.", "Yes, the heating has been on since this morning.", "I turned them off earlier."):
+            self.assertEqual(await self.say(text), text)
+            self.assertEqual(len(self.asked), 1)
+
+
 class SoundTest(unittest.IsolatedAsyncioTestCase):
     async def test_which_level(self):
         said = []

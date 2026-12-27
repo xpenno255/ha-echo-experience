@@ -2,7 +2,9 @@
 import unittest
 from unittest.mock import AsyncMock
 import test_experience
-from custom_components.echo_experience.music import resolve_music, key, library_station, artist_args
+from custom_components.echo_experience.music import resolve_music, resolve_other_kind, key, library_station, artist_args
+
+from custom_components.echo_experience.music_fallback import resolve_with_fallback
 
 
 def track(uri='library://track/339', artist='Guns N’ Roses', album='Appetite for Destruction', version=''):
@@ -27,6 +29,35 @@ class ResolverTest(unittest.IsolatedAsyncioTestCase):
                 search=AsyncMock(return_value={'tracks':[track()]})
                 result=await resolve_music(search,title,'track',artist)
                 self.assertEqual(result['match']['uri'],'library://track/339')
+
+    async def test_an_album_that_was_not_called_one(self):
+        album={'uri':'library://album/2','name':'Appetite for Destruction','artists':[{'name':"Guns N' Roses"}]}
+        async def catalog(fields):
+            return {'albums':[album],'tracks':[track()]}
+        async def find(spoken,query='Appetite for Destruction',kind='track',artist="Guns N' Roses",**more):
+            result=await resolve_with_fallback(catalog,AsyncMock(return_value=[]),None,query,kind,artist,spoken=spoken,**more)
+            return result['status'],result.get('media_type'),result.get('match',{}).get('uri')
+        said="play Appetite for Destruction by Guns N' Roses"
+        self.assertEqual(await find(said),('matched','album','library://album/2'))
+        self.assertEqual(await find("play Sweet Child O' Mine",query="Sweet Child O' Mine",kind='album'),('matched','track','library://track/339'))
+        # A song of that name comes first, and nobody gets a kind they did not ask for or another band's record.
+        self.assertEqual((await find("play Sweet Child O' Mine",query="Sweet Child O' Mine"))[2],'library://track/339')
+        self.assertEqual((await find("play the song Appetite for Destruction by Guns N' Roses"))[0],'not_found')
+        self.assertEqual((await find(said,artist='Somebody Else'))[0],'not_found')
+        self.assertEqual((await find(''))[0],'not_found')
+        self.assertIsNone(await resolve_other_kind(catalog,'Appetite for Destruction','track',said,album='Greatest Hits'))
+        self.assertIsNone(await resolve_other_kind(catalog,'Appetite for Destruction','artist',said))
+
+    async def test_an_album_with_songs_added_to_its_name(self):
+        performer=[{'name':'Michael Bubl\u00e9'}]
+        async def search(data):
+            return {'albums':[{'uri':'library://album/3','name':'Christmas','artists':performer}],'tracks':[{'uri':'library://track/4','name':'Love','artists':performer}]}
+        async def find(query,artist='Michael Bubl\u00e9'):
+            result=await resolve_music(search,query,'artist',artist)
+            return result['status'],result.get('media_type'),result.get('match',{}).get('uri')
+        self.assertEqual(await find('Christmas songs'),('matched','album','library://album/3'))
+        for query,artist in (('Love songs','Michael Bubl\u00e9'),('Christmas songs','Somebody Else'),('Songs','Michael Bubl\u00e9')):
+            self.assertEqual((await find(query,artist))[0],'not_found',query)
 
     async def test_alias_retries_normalized_search(self):
         search=AsyncMock(side_effect=[{'tracks':[]},{'tracks':[track()]}])

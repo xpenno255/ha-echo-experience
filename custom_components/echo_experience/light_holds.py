@@ -153,6 +153,8 @@ def parse(text, local, rooms, now):
         or "hold" in rest
     )
     timing = re.fullmatch(r"(.+?) (for|until|till|by) (.+)", rest)
+    if timing and not special and verb in ("turn", "switch", "put") and re.search(r" (?:set|start|play|add|boost|wake|remind|cancel|skip|move|pause|open|tell|what|how|snooze) ", timing[1]):
+        return None  # "turn off the lights and set a timer for ten minutes": the length is not about the lights
     ordinary = not special and not timing and verb in ("turn", "switch", "put")
     if ordinary and not re.search(r"\b(?:on|off)\b", rest):
         return None

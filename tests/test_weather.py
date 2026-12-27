@@ -19,9 +19,14 @@ def hour(label, condition='cloudy', temperature=7.0, feels=5.2, chance=5, rain=0
 class ForecastBriefTest(unittest.TestCase):
     def test_one_short_line_an_hour_with_only_what_an_answer_uses(self):
         brief = forecast_brief([hour('13:00'), hour('14:00', temperature=7.4, feels=5.7, chance=6, wind=8.6)])
-        self.assertEqual(brief['columns'], 'time,condition,temperature,feels_like,rain_chance_percent,rain_mm,wind')
-        self.assertEqual(brief['forecast'], ['13:00,cloudy,7,5.2,5,0,9', '14:00,cloudy,7.4,5.7,6,0,9'])
+        self.assertEqual(brief['columns'], 'time,condition,temperature,feels_like,rain_chance_percent,rain_mm,wind_miles_per_hour')
+        self.assertEqual(brief['forecast'], ['13:00,cloudy,7,5.2,5,0,6', '14:00,cloudy,7.4,5.7,6,0,5'])
         self.assertEqual(brief['summary'], {'high': 7.4, 'low': 7.0, 'rain': 'not expected (highest chance 6%)'})
+
+    def test_the_wind_is_in_miles_per_hour_whatever_the_provider_uses(self):
+        said = lambda unit, wind=13.39: forecast_brief([hour('13:00', wind=wind)], wind_unit=unit)['forecast'][0].split(',')[-1]
+        self.assertEqual([said(u) for u in ('km/h', 'mph', 'm/s', 'kn', 'ft/s')], ['8', '13', '30', '15', '9'])
+        self.assertEqual([said('Beaufort'), said(None), said('km/h', None), said('km/h', 0)], ['', '', '', '0'])
 
     def test_rain_is_named_with_when(self):
         dry = [hour(f'{h:02d}:00', chance=10) for h in range(9, 17)]
@@ -34,8 +39,8 @@ class ForecastBriefTest(unittest.TestCase):
     def test_a_week_gives_highs_and_lows_by_day(self):
         brief = forecast_brief([('Mon 07', {'condition': 'cloudy', 'temperature': 7.8, 'templow': 4.2, 'precipitation': None, 'precipitation_probability': 10, 'wind_speed': 9.07}),
                                 ('Tue 08', {'condition': 'rainy', 'temperature': 8.7, 'templow': 8.2, 'precipitation': None, 'precipitation_probability': 60, 'wind_speed': 9.9})], daily=True)
-        self.assertEqual(brief['columns'], 'day,condition,high,low,rain_chance_percent,rain_mm,wind')
-        self.assertEqual(brief['forecast'], ['Mon 07,cloudy,7.8,4.2,10,,9', 'Tue 08,rainy,8.7,8.2,60,,10'])
+        self.assertEqual(brief['columns'], 'day,condition,high,low,rain_chance_percent,rain_mm,wind_miles_per_hour')
+        self.assertEqual(brief['forecast'], ['Mon 07,cloudy,7.8,4.2,10,,6', 'Tue 08,rainy,8.7,8.2,60,,6'])
         self.assertEqual(brief['summary'], {'high': 8.7, 'low': 4.2, 'rain': 'likely, Tue 08 (up to 60% chance)'})
 
     def test_what_a_provider_leaves_out_is_left_empty_not_made_up(self):
@@ -51,7 +56,7 @@ class WeatherToolTest(Base):
         rows = [{'datetime': (start + timedelta(hours=h)).isoformat(), **hour('', chance=5 if h < 30 else 55)[1]} for h in range(48)]
         days = [{'datetime': (start + timedelta(days=d)).isoformat(), 'condition': 'cloudy', 'temperature': 8.0 + d, 'templow': 4.0, 'precipitation_probability': 10} for d in range(7)]
         self.runtime.forecasts['weather.home'] = {'entity_id': 'weather.home', 'source': 'Home', 'fetched_at': time.time(), 'condition': 'cloudy',
-                                                  'temperature': 7.0, 'temperature_unit': '°C', 'hourly': rows, 'daily': days}
+                                                  'temperature': 7.0, 'temperature_unit': '°C', 'wind_speed_unit': 'km/h', 'hourly': rows, 'daily': days}
         return start
 
     async def test_tomorrow_is_a_day_of_short_lines_and_the_view_is_still_shown(self):
@@ -59,7 +64,7 @@ class WeatherToolTest(Base):
         result = await self.runtime.execute(self.kitchen, 'weather', {'period': 'tomorrow'})
         self.assertEqual((result['period'], result['source'], result['current_temperature']), ('tomorrow', 'Home', 7.0))
         self.assertEqual(len(result['forecast']), 24)
-        self.assertRegex(result['forecast'][0], r'^00:00,cloudy,7,5\.2,\d+,0,9$')
+        self.assertRegex(result['forecast'][0], r'^00:00,cloudy,7,5\.2,\d+,0,6$')
         self.assertIn('rain', result['summary'])
         # A sixth of what the provider's rows came to (0.8 s of reading before the first word, against 0.2 s)
         self.assertLess(len(json.dumps(result)), 1500)

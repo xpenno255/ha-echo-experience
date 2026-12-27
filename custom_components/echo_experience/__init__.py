@@ -8,6 +8,8 @@ import secrets
 import time
 from datetime import timedelta
 from pathlib import Path
+from dataclasses import replace
+
 import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.components.homeassistant.exposed_entities import async_should_expose
@@ -19,12 +21,12 @@ from homeassistant.helpers import llm, entity_registry as er, issue_registry as 
 from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.auth.permissions.const import POLICY_READ, POLICY_CONTROL
 from homeassistant.util import dt as dt_util
-from .music import resolve_music, library_station, playlist_args, artist_args, resolve_playlist, refusal
+from .music import resolve_music, resolve_other_kind, artist_unsaid, library_station, playlist_args, artist_args, resolve_playlist, refusal
 from .music_fallback import resolve_with_fallback
 from .music_backend import MusicBackend
 from .albums import album_args, resolve_latest
 from .ducking import DuckingManager
-from .core import validate_profiles, route_profile, convert, VIEWS, normalize_timer_name, match_timers, timer_words, spoken_seconds, apply_profile_options, identity, identities, match_identity, satellites, device_ids, runtime_overrides, input_satellites, volume_level, forecast_brief, DEFAULT_VOLUME_MAX, VOICE_AGENTS, part_number
+from .core import validate_profiles, route_profile, convert, VIEWS, normalize_timer_name, match_timers, timer_words, spoken_seconds, apply_profile_options, identity, identities, match_identity, satellites, device_ids, runtime_overrides, input_satellites, volume_level, forecast_brief, not_now, DEFAULT_VOLUME_MAX, VOICE_AGENTS, part_number
 from . import frontend, dashboard, native
 from .stop_route import StopRoute, PLAYING
 from .screen_hold import ScreenHold
@@ -37,7 +39,8 @@ from .areas import AreaRouter
 from .core import room_config, lighting_rules
 from .voice.setup import room_services
 from .voice import model
-from . import assist, brief, early, lighting, power
+from .offline import Offline, unusable
+from . import assist, brief, early, heating, lighting, power, top_songs, tv
 from .light_holds import LightHolds
 from .kitchen_nlu import RoomPilot, setup_rooms
 from .kitchen_telemetry import music_timing
@@ -166,6 +169,7 @@ class Experience:
         self.pilots={area:RoomPilot(self,area) for area in self.assist_areas | {'kitchen'}}
         self.pilot=self.pilots['kitchen']
         self.televisions=config.get('televisions',{})
+        self.tv=tv.Television(hass,self)
         self.christmas_light=config.get('christmas_light')
         self.music_players={}
         self.music_catalog_cache={}
@@ -288,23 +292,49 @@ class Experience:
         """echo_alarm: the user's words decide where they are plain, the model's arguments only where they are not."""
         if not self.alarms:raise ValueError('Alarms are not available right now.')
         op,said=args['operation'],user_said()
-        words=alarms.plain(said)
-        heard=alarms.request(said) if said else None
-        if heard and heard[0].removesuffix('_all')==op:return await self.alarms.run(p,*heard,origin)
-        if op=='list':return await self.alarms.run(p,op,None,origin)
+        words,room=alarms.place(said,[label for _,label in assist.area_names(self.hass)],sure=True)
+        p,origin,room=self.alarm_room(p,origin,room)
+        heard=alarms.request(words) if said else None
+        # What was plainly said counts, whatever the model made of it. Looking is never made into changing.
+        if heard and (op!='list' or heard[0]=='list'):return await self.alarms.run(p,*heard,origin,room)
+        if op=='list':return await self.alarms.run(p,op,None,origin,room)
+        if op=='snooze':return await self.alarms.run(p,op,int(args.get('minutes') or alarms.SNOOZE),origin,room)
+        days=alarms.split_days(words)[1]
         if op=='set':
-            if alarms.repeats(words):raise ValueError(alarms.ONE_DAY)
             if said and not alarms.states_a_time(said):raise ValueError(alarms.NO_TIME)
-            here=p.get('area_id')
-            if any(area!=here and re.search(rf'\b(?:in|for) (?:the )?{re.escape(label)}\b',said.casefold()) for area,label in assist.area_names(self.hass)):
-                raise ValueError(alarms.OTHER_ROOM)
-        if op=='cancel' and said and not alarms.states_a_time(said):
+            if said and not alarms.ABOUT.search(words):raise ValueError(alarms.NO_ALARM)
+            when=alarms.from_model({**args,'day':''} if days else args,said)
+            if when and not days and len(alarms.DAY.findall(words))==1 and (told:=alarms.said_day(args,words)) and when.day!=told.day:
+                when=replace(when,day=told.day)  # Friday was said, whatever day the model gave
+            return await self.alarms.run(p,op,when and replace(when,days=days),origin,room)
+        if op!='set' and not alarms.SAYS_DAY.search(words):args={**args,'day':''}  # the model's guess, not a day that was said
+        if op=='move':
+            if not args.get('new_time'):args={**args,'new_time':args.get('time'),'time':None}
+            new=alarms.from_model({'time':args.get('new_time')},'')
+            if new is None:raise ValueError(alarms.NO_TIME)
+            old=alarms.from_model(args,said) if args.get('time') else alarms.said_day(args,words)
+            return await self.alarms.run(p,op,alarms.Move(old,new),origin,room)
+        if said and not alarms.states_a_time(said):
             # The model fills in a time nobody said ("my alarm for tomorrow morning" became 00:00). The day counts.
-            day=alarms.DAY.search(words)
-            when=alarms.only_day(day[0]) if day else None
-        else:when=alarms.from_model(args,said)
+            when=alarms.When(None,days=days) if days else alarms.said_day(args,words)
+        else:
+            when=alarms.from_model({**args,'day':''} if days else args,said)
+            if when and days:when=replace(when,days=days)
+        if when is None and op in ('cancel','skip'):when=alarms.said_day(args,words)
         if op=='cancel' and when is None and alarms.cancels_all(said):op='cancel_all'
-        return await self.alarms.run(p,op,when,origin)
+        return await self.alarms.run(p,op,when,origin,room)
+
+    def alarm_room(self,p,origin,room):
+        """(profile, device, room name) for a request about alarms; the name is None in the room that was asked."""
+        if not room:return p,origin,None
+        area=next((area for area,label in assist.area_names(self.hass) if alarms.plain(label)==room),None)
+        if area and area==p.get('area_id'):return p,origin,None
+        chosen=self.rooms.get(area,{}).get('timers') if area else None  # the device picked for this room's timers
+        if chosen and (device:=self.device_of(chosen)) and (owner:=self.profile_for_device(device)) and owner.get('area_id')==area:
+            return owner,device,room
+        other=next((q for q in self.profiles if area and q.get('area_id')==area and identities(q)),None)
+        if other is None:raise ValueError(f'There is no Echo in the {room} that can ring.')
+        return other,None,room
 
     def runtime_info(self,p):
         active=self.active_identity(p)
@@ -501,7 +531,8 @@ class Experience:
             if not state or state.state in ('unavailable','unknown'):raise ValueError('The weather provider is unavailable')
             result={'entity_id':entity,'source':state.attributes.get('friendly_name',entity),'fetched_at':time.time(),
                     'condition':state.state,'temperature':state.attributes.get('temperature'),
-                    'temperature_unit':state.attributes.get('temperature_unit','°C'),'hourly':[],'daily':[]}
+                    'temperature_unit':state.attributes.get('temperature_unit','°C'),
+                    'wind_speed_unit':state.attributes.get('wind_speed_unit'),'hourly':[],'daily':[]}
             for kind in ('hourly','daily'):
                 try:
                     response=await self.hass.services.async_call('weather','get_forecasts',{'entity_id':entity,'type':kind},blocking=True,return_response=True)
@@ -527,7 +558,7 @@ class Experience:
         await self.publish(p,'weather',{'period':period})
         # Short lines, not the provider's rows: the model reads the whole result before it answers (core.forecast_brief).
         return {'source':forecast['source'],'temperature_unit':forecast['temperature_unit'],'current_temperature':forecast['temperature'],'period':period,
-                **forecast_brief(chosen,daily=period=='week'),'note':'Summarise only the requested period. An empty rain_mm is unknown, not zero.'}
+                **forecast_brief(chosen,daily=period=='week',wind_unit=forecast.get('wind_speed_unit')),'note':'Summarise only the requested period. An empty rain_mm is unknown, not zero.'}
 
     def speaker(self,p,args):
         if not p['music_player']:raise ValueError('No unambiguous speaker for this room')
@@ -600,7 +631,7 @@ class Experience:
         """Apply level(before) -> after to each speaker; (any changed, music playing, any held at volume_max)."""
         self.check_room_speakers(p)
         players=[e for e in self.volume_players(p,speaker) if volume_level(self.hass.states.get(e)) is not None]
-        if not players:raise ValueError('That speaker is unavailable')
+        if not players:raise unusable(self.hass,next(iter(self.volume_players(p,speaker)),None),'That speaker is unavailable')
         playing=self.music_playing(p)
         top=p.get('volume_max',DEFAULT_VOLUME_MAX)
         changed=capped=False
@@ -659,6 +690,8 @@ class Experience:
         self.check_room_speakers(p)
         spoken=user_said() if args.get('action','play') in ('play','search','shuffle') else ''
         args=playlist_args(args,spoken)
+        top=None if on_write else top_songs.asked(spoken,args)
+        if top:args={**args,'action':'search' if args.get('action')=='search' else 'play'}
         player=self.speaker(p,args)
         action=args.get('action','play')
         # The pilot only ever plays; a request rewritten into anything else stops here, before any write.
@@ -680,14 +713,15 @@ class Experience:
             return result
         # Transport controls follow what is actually playing unless a speaker was named.
         target=player if args.get('speaker') or action in ('play','search','select','volume') else self.playback_target(p)
-        if not self.hass.states.get(target) or self.hass.states.is_state(target,'unavailable'):raise ValueError('That speaker is unavailable')
+        if not self.hass.states.get(target) or self.hass.states.is_state(target,'unavailable'):raise unusable(self.hass,target,'That speaker is unavailable')
         if action=='select':
             self.music_players[p['id']]=player
             return await self.publish(p,'music',{'player':player})
         resolution=None
         if action in ('play','search'):
             recent=False
-            if p.get('area_id') in self.assist_areas and args.get('media_type')!='playlist':
+            if top:args={**args,'media_type':'artist','query':top_songs.performer(args,top[0]),'artist':'','album':''}
+            elif p.get('area_id') in self.assist_areas and args.get('media_type')!='playlist':
                 args,recent=album_args(args,spoken)
             args=artist_args(args)
             query=args.get('query','').strip()
@@ -713,18 +747,35 @@ class Experience:
                     return None
             if kind in ('track','artist','album','playlist') or not kind:
                 if not entry:raise ValueError('Music Assistant is not configured for this Echo')
+                # The room pilot only plays the kind it has read itself and leaves the rest to the model.
+                said='' if on_write else spoken
                 backend=MusicBackend(self.hass,entry,p.get('music_resolver_agent'),context,self.music_catalog_cache,timing)
                 async with asyncio.timeout(25):
-                    if kind=='playlist':
+                    guess=None
+                    if kind in ('track','album') and args.get('artist') and not args.get('album') and artist_unsaid(said,query):
+                        # The model named an artist nobody said. What the library has by that title comes first.
+                        guess=await resolve_music(search,query,kind,'','',args.get('version',''))
+                        if guess['status']=='not_found':guess=await resolve_other_kind(search,query,kind,said,version=args.get('version',''))
+                    if top:
+                        resolution=await top_songs.resolve(search,backend,query,top[1])
+                    elif guess and guess['status']=='matched':
+                        resolution=guess
+                    elif kind=='playlist':
                         resolution=await resolve_playlist(search,query)
                     elif recent:
                         resolution=await resolve_latest(search,backend,args['artist'],dt_util.now().date())
                     elif p.get('music_resolver_agent') or model.page(self.hass) is not None:
-                        resolution=await resolve_with_fallback(search,backend.catalog,backend.advise,query,kind,args.get('artist',''),args.get('album',''),args.get('version',''))
+                        resolution=await resolve_with_fallback(search,backend.catalog,backend.advise,query,kind,args.get('artist',''),args.get('album',''),args.get('version',''),said)
                     else:
                         resolution=await resolve_music(search,query,kind,args.get('artist',''),args.get('album',''),args.get('version',''))
+                        if resolution['status']=='not_found':
+                            resolution=await resolve_other_kind(search,query,kind,said,args.get('artist',''),args.get('album',''),args.get('version','')) or resolution
+                    if resolution['status']=='not_found' and not top and (top:=top_songs.request(said,greatest=True)):
+                        # "Queen's greatest hits" without an album of that name.
+                        resolution=await top_songs.resolve(search,backend,top_songs.performer(args,top[0]),top[1])
+                        if resolution['status']!='matched':top=None
                 if action=='search':return resolution
-                if kind!='playlist' and resolution['status']=='not_found' and not args.get('artist'):
+                if kind!='playlist' and resolution['status']=='not_found' and not args.get('artist') and not top:
                     # The model often calls a station a track ("play Smooth Relax"): a saved station of that
                     # exact name is what was meant.
                     station=await saved_station()
@@ -735,6 +786,7 @@ class Experience:
                     return resolution
                 data={'entity_id':player,'media_id':resolution['match']['uri'],'enqueue':'replace','media_type':resolution.get('media_type',kind)}
                 kind=resolution.get('media_type',kind)
+                if resolution.get('tracks'):data.update(media_id=resolution['tracks'],media_type='track')
             elif action=='search':
                 raise ValueError('Search supports tracks, artists, albums and playlists')
             elif kind=='radio':
@@ -751,7 +803,7 @@ class Experience:
             # artists shuffle unless told otherwise, everything else plays in order.
             if kind not in ('radio','podcast'):
                 with timing.stage('shuffle'):
-                    await self.set_shuffle(player,args.get('shuffle',kind=='artist'),context)
+                    await self.set_shuffle(player,top[2] if top else args.get('shuffle',kind=='artist'),context)
         elif action=='shuffle':
             await self.set_shuffle(target,args.get('shuffle',True),context,force=True)
             await self.publish(p,'music',{'player':player})
@@ -853,7 +905,7 @@ class Experience:
             raise ValueError('This light is not exposed to Assist')
         state=self.hass.states.get(light.entity_id)
         if not state or state.state in ('unknown','unavailable'):
-            raise ValueError('The room lights are unavailable')
+            raise unusable(self.hass,light.entity_id,'The room lights are unavailable')
         return light.entity_id
 
     def assist_route(self,p,origin,text,**kwargs):
@@ -863,7 +915,7 @@ class Experience:
         return assist.resolve(self,area,text,async_should_expose,**kwargs)
 
     async def assist_power(self,p,args,context,origin,*,pilot_route=None,utterance=None):
-        text=user_said() if utterance is None else utterance
+        text=self.power_said(lambda said:self.assist_route(p,origin,said,requested=args.get('room'))) if utterance is None else utterance
         brightness=args.get('brightness_pct')
         def resolve():
             return self.assist_route(p,origin,text,brightness=brightness,requested=args.get('room'))
@@ -890,9 +942,24 @@ class Experience:
             service=await lighting.apply(self.hass,route.area,rule,route.entity,route.action,brightness,context,check_route)
             return {'status':'request_accepted','entity_id':route.entity,'service':service}
 
-    async def device_power(self,p,context,origin):
+    @staticmethod
+    def power_said(resolve):
+        """What was said, or the one part of it that names a device to switch: "turn off the lights and tell me a joke"."""
         text=user_said()
+        try:
+            resolve(text)
+        except ValueError:
+            from .voice import twofold
+            found={}
+            for part in twofold.power_parts(text):
+                try:found[resolve(part)]=part
+                except ValueError:continue
+            if len(found)==1:return next(iter(found.values()))
+        return text
+
+    async def device_power(self,p,context,origin):
         local=self.voice_area(p,origin,require_area=False)
+        text=self.power_said(lambda said:power.resolve(self.hass,self.televisions,self.christmas_light,local,said))
         entity,action=power.resolve(self.hass,self.televisions,self.christmas_light,local,text)
         if context and context.user_id:
             user=await self.hass.auth.async_get_user(context.user_id)
@@ -905,6 +972,78 @@ class Experience:
         power.check_target(self.hass,entity,action)
         service=await self.tv_power(p,origin,entity,action,context)
         return {'status':'request_accepted','entity_id':entity,'service':service}
+
+    def said_room(self,p,origin,room):
+        """The room the model gave, when that is the room that was asked or one that was named; else the one that was."""
+        plain=alarms.plain  # numbers as digits: "bedroom two" is Bedroom 2
+        words=f' {plain(user_said())} '
+        if re.search(r' here | this room ',words):return None
+        if room and f' {plain(room)} ' in words:return room
+        labels=list(assist.area_names(self.hass))
+        heard=[(area,label) for area,label in labels if f' {plain(label)} ' in words]
+        # "Bedroom" is not named by "Bedroom 2".
+        heard=[(area,label) for area,label in heard if not any(plain(label)!=plain(o) and f' {plain(label)} ' in f' {plain(o)} ' for _,o in heard)]
+        named={area for area,_ in heard}
+        meant={area for area,label in labels if label==room}
+        if room is None or not named and meant=={self.voice_area(p,origin,require_area=False)}:
+            if not named:return room
+        elif meant & named:return room
+        if len(named)==1:return heard[0][1]
+        raise ValueError('Name one room that has heating.')
+
+    def heating_target(self,p,asked,origin):
+        """(entity, new setting or None, what to say) for a heating.Heat or heating.Boost. Looks only."""
+        if isinstance(asked,heating.Boost):
+            entity,said=heating.boost(self.hass,async_should_expose,asked)
+            return entity,None,said
+        if asked.to is None and not asked.by:raise Offline(heating.ONLY_DEGREES)
+        entity,room=heating.zone(self.hass,async_should_expose,self.voice_area(p,origin,require_area=False),asked.room)
+        target=heating.wanted(self.hass,entity,asked)
+        return entity,target,f'{room[0].upper()}{room[1:]} heating set to {heating.degrees(target)}.'
+
+    async def heating_plan(self,p,asked,context,origin):
+        """(the call that does it, what to say). Everything that can be refused is refused here."""
+        entity,target,said=self.heating_target(p,asked,origin)
+        if context and context.user_id:
+            user=await self.hass.auth.async_get_user(context.user_id)
+            if not user or not user.permissions.check_entity(entity,POLICY_CONTROL):
+                raise ValueError('No permission to control this device')
+            if self.heating_target(p,asked,origin)[0]!=entity:raise ValueError('Room changed, please try again')
+        # Without a length the heating keeps a new setting until its own next change.
+        service,data=('turn_on',{}) if target is None else ('set_temperature',{'temperature':target})
+        async def send():
+            await self.hass.services.async_call(entity.split('.')[0],service,{'entity_id':entity,**data},blocking=True,context=context)
+        return send,said
+
+    async def tv_target(self,p,ask,context,origin):
+        """The TV that is meant. Everything that can be refused is refused here, before anything is sent."""
+        def find():
+            entity=self.tv.find(ask,self.voice_area(p,origin,require_area=False))
+            if not async_should_expose(self.hass,'conversation',entity):raise ValueError('This device is not exposed to Assist')
+            return entity
+        entity=find()
+        if context and context.user_id:
+            user=await self.hass.auth.async_get_user(context.user_id)
+            if not user or not user.permissions.check_entity(entity,POLICY_CONTROL):
+                raise ValueError('No permission to control this device')
+            if find()!=entity:raise ValueError('Room changed, please try again')
+        if not self.hass.states.get(entity) or self.hass.states.get(entity).state=='unavailable':
+            raise unusable(self.hass,entity,'The requested device is unavailable.')
+        if ask.action=='open':self.tv.check_open(entity,ask.thing)
+        else:self.tv.check_on(entity)
+        return entity
+
+    async def tv_control(self,p,ask,context,origin):
+        """An app or input, pause, play or the sound of a TV; ask is what tv.request or tv.from_model read."""
+        entity=await self.tv_target(p,ask,context,origin)
+        if ask.action=='open':
+            work=self.tv.open(entity,ask.thing,context)
+            if origin:
+                await early.finish(self,p,origin,work,limit=tv.ON_WAIT+20,late=f"I couldn't put {ask.thing} on {self.tv.name(entity)}.",context=context)
+            else:await work
+        else:
+            await (self.tv.hold if ask.action in ('pause','play') else self.tv.sound)(entity,ask.action,context)
+        return {'status':'request_accepted','entity_id':entity,'action':ask.action,'thing':ask.thing}
 
     async def tv_power(self,p,origin,entity,action,context):
         """Switch a TV or the tree. Turning a TV on waits for its wake-up automation, which can wait for the TV."""
@@ -950,6 +1089,20 @@ class Experience:
             return {'status':'request_accepted','entity_id':light,'service':service}
 
     async def execute(self,p,action,args,context=None,origin=None,*,pilot_repeat=False,pilot_music=None):
+        if action=='heating':
+            asked=heating.request(user_said())
+            if not isinstance(asked,heating.Heat):
+                if not_now(user_said()):raise ValueError(NOT_NOW_SAID)
+                room=assist.name(str(args.get('room') or '')).removesuffix(' heating') or None
+                if (args.get('temperature') is None)==(args.get('change') is None):raise ValueError('Say a temperature, like set the heating to 20 degrees.')
+                asked=heating.Heat(self.said_room(p,origin,room),args.get('temperature'),args.get('change') or 0.0)
+            send,said=await self.heating_plan(p,asked,context,origin)
+            await send()
+            return {'status':'request_accepted','message':said,'note':'Answer with the message, unchanged.'}
+        if action=='tv' or action=='power' and self.televisions and tv.request(user_said()):
+            asked=tv.request(user_said())
+            if not asked and not_now(user_said()):raise ValueError(NOT_NOW_SAID)
+            return await self.tv_control(p,asked or tv.from_model(args),context,origin)
         if action in ('power','lights') and self.relay_control(p,origin):
             return await self.assist_power(p,args,context,origin)
         if p.get('voice_output') and (self.profile(p['id'])!=p or (origin and origin not in device_ids(p))):
@@ -1089,6 +1242,8 @@ def states_a_length(text):
     """Whether a request says how long: any unit of time ("five-minute", "half an hour", "90 seconds")."""
     return bool(LENGTH_WORDS.search(re.sub(r'[^a-z0-9]+',' ',(text or '').casefold())))
 
+NOT_NOW_SAID='Nothing was done. That was a question or is meant for later, and this can only be done at once. Say so, or answer the question.'
+
 def user_said():
     """The user's latest words in the conversation this tool call belongs to, or '' outside one.
 
@@ -1160,6 +1315,7 @@ class ActionTool(llm.Tool):
                 ', '.join(sorted({'.'.join(map(str,e.path)) or 'request' for e in getattr(err,'errors',[err])})))
             return {'error':'Invalid arguments: '+str(err),'retryable':False},True
         try:return await self.runtime.execute(self.profile,self.name.removeprefix('echo_'),args,llm_context.context,origin=getattr(llm_context,'device_id',None)),False
+        except Offline as err:return {'error':str(err),'say':err.spoken,'retryable':False},True
         except (ValueError,KeyError) as err:return {'error':str(err),'retryable':False},True
         except Exception:
             _LOGGER.exception('Echo tool failed: %s',self.name)
@@ -1176,6 +1332,20 @@ class GuideTool(llm.Tool):
         if self.profile:
             await self.runtime.publish(self.profile,'guide',{'appliance_id':tool_input.tool_args['appliance_id'],'question':tool_input.tool_args['query'],'guide':data})
         return tool_result(data,getattr(result,'error',False))
+
+def tv_tool(runtime,p):
+    return ActionTool(runtime,p,'echo_tv',
+        'What a TV shows or plays: open an app or an input on it (YouTube, BBC iPlayer, Netflix, HDMI 1, the SHIELD), pause, play, up and down '
+        'for its volume, mute, unmute. It turns the TV on first when needed. app is only for open. tv is the room of the TV when one was '
+        'said. Only for a request about a TV, a film or a TV app, never for music. To turn a TV on or off use echo_power.',
+        {vol.Required('action'):vol.In(tv.ACTIONS),vol.Optional('app'):str,vol.Optional('tv'):str})
+
+def heating_tool(runtime,p):
+    return ActionTool(runtime,p,'echo_heating',
+        'Set the heating of this room, or of the room in room when one was said. temperature in degrees, or change for warmer (1) or '
+        'cooler (-1) without a number. It cannot turn the heating on or off. Never for questions, and not for hot water.',
+        {vol.Optional('temperature'):vol.All(vol.Coerce(float),vol.Range(min=1,max=40)),
+         vol.Optional('change'):vol.All(vol.Coerce(float),vol.Range(min=-5,max=5)),vol.Optional('room'):str})
 
 class ExperienceAPI(llm.API):
     def __init__(self,hass,runtime):
@@ -1200,10 +1370,10 @@ class ExperienceAPI(llm.API):
             speakers=', '.join(x['name'] for x in p['speakers'])
             tools.extend([
                 ActionTool(self.runtime,p,'echo_timer','Manage native voice timers on THIS Echo only. Start a named timer with a duration in seconds; status lists running timers with remaining seconds plus any ringing (finished) alarms. Pause, resume or cancel a timer using its name (omit only if exactly one exists). add puts more time on a running timer: seconds is the amount to add (60 when the user gives no amount) and name is only for a timer the user named, never the amount; never start a new timer for "add 30 seconds". A finished timer whose alarm is sounding is no longer running: "stop", "stop the timer", "dismiss" or "cancel" while it rings means dismiss. cancel silences a ringing alarm first and otherwise cancels the running timer; dismiss only silences alarms. Never create or guess timer.* entities.',{vol.Required('operation'):vol.In(['start','status','pause','resume','cancel','dismiss','add']),vol.Optional('name'):str,vol.Optional('seconds'):vol.All(vol.Coerce(int),vol.Range(min=1,max=86400))},aliases=TIMER_ARGUMENT_ALIASES,value_aliases={'operation':TIMER_OPERATION_ALIASES}),
-                ActionTool(self.runtime,p,'echo_alarm','Alarms at a time of day on THIS Echo ("set an alarm for 7 AM", "wake me at 6:30 tomorrow"). set needs time, and day if one was said. list says which alarms are set. cancel removes one, by its time if several are set, or all of them. An alarm rings once. For a length of time ("in 20 minutes") use echo_timer. Answer with the message in the result.',{vol.Required('operation'):vol.In(['set','list','cancel']),vol.Optional('time',description='24 hour clock, HH:MM'):str,vol.Optional('day',description='today, tomorrow, a weekday, or YYYY-MM-DD. Leave out if none was said.'):str},aliases={'action':'operation','command':'operation','op':'operation','date':'day'},value_aliases={'operation':{'start':'set','create':'set','add':'set','status':'list','stop':'cancel','delete':'cancel','remove':'cancel','dismiss':'cancel'}}),
+                ActionTool(self.runtime,p,'echo_alarm','Alarms at a time of day on THIS Echo ("set an alarm for 7 AM", "wake me at 6:30 tomorrow"). set needs time, and day if one was said; the days of a repeating alarm ("every weekday") are taken from the request itself. list says which alarms are set. cancel removes one, by its time if several are set, or all of them. skip leaves out one day of a repeating alarm ("I have Tuesday off, so no alarm that day"): day is that day. move changes an alarm to new_time (time is the alarm meant, if one was said). snooze lets the alarm that just rang ring again after minutes. A room named in the request is understood. For a length of time ("in 20 minutes") use echo_timer. Answer with the message in the result.',{vol.Required('operation'):vol.In(['set','list','cancel','skip','move','snooze']),vol.Optional('time',description='24 hour clock, HH:MM'):str,vol.Optional('day',description='today, tomorrow, a weekday, or YYYY-MM-DD. Leave out if none was said.'):str,vol.Optional('new_time',description='for move: 24 hour clock, HH:MM'):str,vol.Optional('minutes',description='for snooze'):vol.All(vol.Coerce(int),vol.Range(min=1,max=120))},aliases={'action':'operation','command':'operation','op':'operation','date':'day'},value_aliases={'operation':{'start':'set','create':'set','add':'set','status':'list','stop':'cancel','delete':'cancel','remove':'cancel','dismiss':'cancel'}}),
                 ActionTool(self.runtime,p,'echo_weather','Get the forecast for THIS home and display it on THIS Echo. Use for weather, wind and rain questions, also about outside, that name no other place: it knows no other town, city or country, so for one of those use search_web and never give this forecast as the answer. Choose today, tomorrow, next_hours (12 hours), or week.',{vol.Optional('period',default='today'):vol.In(['today','tomorrow','next_hours','week'])}),
                 ActionTool(self.runtime,p,'echo_convert','Calculate a unit conversion exactly and display the result. Arguments: value (the number to convert), from_unit and to_unit. Use for temperatures, weights (including stone), volumes (including teaspoons, tablespoons and gallons), speeds (mph, km/h) and length/distance (millimetres, centimetres, metres, kilometres, inches, feet, yards, miles). Both singular and plural unit names are accepted. Plain cups, pints, fluid ounces, quarts and gallons are taken as metric cup, UK pint, UK fl oz, UK quart and UK gallon unless a standard is stated; the note in the result says which, so say it. Never assume ingredient density.',{vol.Required('value'):vol.Coerce(float),vol.Required('from_unit'):str,vol.Required('to_unit'):str},aliases={'amount':'value'}),
-                ActionTool(self.runtime,p,'echo_music','Play music/radio or control playback on this Echo. Default is its selected music speaker. Optional speaker must be one of: '+speakers+'. Always set media_type for play/search: track for a song, album for an album, artist only when query is the band/artist name. The artist field is a separate filter; naming a performer does not make a song an artist request. Put only the title in query and the performer in artist. For album requests use query for the album title and omit the album field; album is only a filter for a track. Only set version if the user explicitly requests one. Standard studio releases are preferred automatically; do not ask about remasters or editions before calling this tool. Search resolves a title without playing. Play resolves tracks/artists/albums/playlists before queuing. For "shuffle my X playlist" use action play, media_type playlist, query X, shuffle true. "Play songs by X", "play some X", "play music by X" and "shuffle songs by X" are artist requests: media_type artist, query X. Every play sets shuffle: artists shuffle by default, songs/albums/playlists play in order; pass shuffle true or false only when the user says so (e.g. "shuffle the album Y" is play, album, shuffle true). For "shuffle this", "shuffle on" or "stop shuffling" use action shuffle with shuffle true/false and no query. This controls the current queue. Report shuffle only from the returned shuffle field. Pause/resume/next/previous/stop/shuffle act on whatever is currently playing on this Echo speaker, including music started from the Sonos app. If status is needs_clarification or not_found, ask a short question using the result; nothing has played. Never guess a URI. For louder or quieter with no number said ("turn it up", "turn the music down", "louder", "a bit quieter") use action volume_up or volume_down with no volume: each call moves one step; for "a lot louder" or "much quieter" pass steps 3. Use action volume, 0–100, only when the user says a number; the number is a percentage as said ("volume 5" is 5). "Full volume" or "max" is volume 100 and "right down" is volume 0; the integration limits the level and the result says what was set. "Mute" means pause and "unmute" means resume.',{vol.Required('action'):vol.In(['play','search','pause','resume','next','previous','stop','volume','volume_up','volume_down','shuffle']),vol.Optional('shuffle'):bool,vol.Optional('query'):str,vol.Optional('media_type'):vol.In(['track','artist','album','playlist','radio','podcast']),vol.Optional('artist'):str,vol.Optional('album'):str,vol.Optional('version'):str,vol.Optional('speaker'):str,vol.Optional('volume'):vol.All(vol.Coerce(float),vol.Range(min=0,max=100)),vol.Optional('steps'):vol.All(vol.Coerce(int),vol.Range(min=1,max=3))},value_aliases={'action':{'skip':'next'}}),
+                ActionTool(self.runtime,p,'echo_music','Play music/radio or control playback on this Echo. Default is its selected music speaker. Optional speaker must be one of: '+speakers+'. Always set media_type for play/search: track for a song, album for an album, artist only when query is the band/artist name. The artist field is a separate filter; naming a performer does not make a song an artist request. Put only the title in query and the performer in artist. For album requests use query for the album title and omit the album field; album is only a filter for a track. Only set version if the user explicitly requests one. Standard studio releases are preferred automatically; do not ask about remasters or editions before calling this tool. Search resolves a title without playing. Play resolves tracks/artists/albums/playlists before queuing. For "shuffle my X playlist" use action play, media_type playlist, query X, shuffle true. For someone\'s top, best or most popular songs use media_type artist, query X. "Play songs by X", "play some X", "play music by X" and "shuffle songs by X" are artist requests: media_type artist, query X. Every play sets shuffle: artists shuffle by default, songs/albums/playlists play in order; pass shuffle true or false only when the user says so (e.g. "shuffle the album Y" is play, album, shuffle true). For "shuffle this", "shuffle on" or "stop shuffling" use action shuffle with shuffle true/false and no query. This controls the current queue. Report shuffle only from the returned shuffle field. Pause/resume/next/previous/stop/shuffle act on whatever is currently playing on this Echo speaker, including music started from the Sonos app. If status is needs_clarification or not_found, ask a short question using the result; nothing has played. Never guess a URI. For louder or quieter with no number said ("turn it up", "turn the music down", "louder", "a bit quieter") use action volume_up or volume_down with no volume: each call moves one step; for "a lot louder" or "much quieter" pass steps 3. Use action volume, 0–100, only when the user says a number; the number is a percentage as said ("volume 5" is 5). "Full volume" or "max" is volume 100 and "right down" is volume 0; the integration limits the level and the result says what was set. "Mute" means pause and "unmute" means resume.',{vol.Required('action'):vol.In(['play','search','pause','resume','next','previous','stop','volume','volume_up','volume_down','shuffle']),vol.Optional('shuffle'):bool,vol.Optional('query'):str,vol.Optional('media_type'):vol.In(['track','artist','album','playlist','radio','podcast']),vol.Optional('artist'):str,vol.Optional('album'):str,vol.Optional('version'):str,vol.Optional('speaker'):str,vol.Optional('volume'):vol.All(vol.Coerce(float),vol.Range(min=0,max=100)),vol.Optional('steps'):vol.All(vol.Coerce(int),vol.Range(min=1,max=3))},value_aliases={'action':{'skip':'next'}}),
             ])
             if not p['music_player']:
                 tools=[t for t in tools if t.name!='echo_music']
@@ -1219,6 +1389,12 @@ class ExperienceAPI(llm.API):
                 tools.append(ActionTool(self.runtime,p,'echo_power',
                     'Turn a TV or Christmas lights (Xmas lights, Christmas tree lights, Xmas tree lights) on or off. '
                     'Use for local and named TVs. The spoken request supplies the action and target. No arguments. Never for questions.',{}))
+            if self.runtime.televisions:tools.append(tv_tool(self.runtime,p))
+            try:heated=bool(heating.zones(self.hass,async_should_expose))
+            except Exception:  # costs the heating only, never this Echo's other tools
+                _LOGGER.debug('Could not look for heating',exc_info=True)
+                heated=False
+            if heated:tools.append(heating_tool(self.runtime,p))
             if p.get('screenless') or p.get('room_light') or p.get('voice_output'):
                 schema={vol.Required('action'):vol.In(['on','off']),vol.Optional('brightness_pct'):vol.All(vol.Coerce(int),vol.Range(min=0,max=100))}
                 description='Control the lights here for on, off or brightness. Never use for questions. Omit room for local commands.'
@@ -1240,6 +1416,7 @@ class ExperienceAPI(llm.API):
                         vol.Required('action'):vol.In(['on','off']),
                         vol.Optional('brightness_pct'):vol.All(vol.Coerce(int),vol.Range(min=0,max=100)),
                         vol.Optional('room'):vol.In(list(self.runtime.lighting_rules))}),
+                    *([tv_tool(self.runtime,room)] if self.runtime.televisions else ()),
                 ])
         return llm.APIInstance(api=self,api_prompt='Use Echo tools for this satellite\'s weather, music and conversions. Use echo_timer for timers and native Assist intents for home commands. A finished timer whose alarm is sounding is listed under ringing, not timers: for stop, dismiss, silence or cancel while it rings use echo_timer operation cancel or dismiss (naming it if given) and confirm only when the result status is dismissed. Use echo_guide for appliance instructions. Never substitute guessed manual instructions or forecast data.',llm_context=context,tools=tools)
 

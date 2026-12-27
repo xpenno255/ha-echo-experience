@@ -450,7 +450,6 @@ class PilotTests(IsolatedAsyncioTestCase):
             "What's the hot water target temperature?",
             "Is the hot water on?",
             "Is the hot water boost on?",
-            "Boost the hot water",
             "Turn on the hot water",
             "What's the water temperature?",
             "How hot is the water?",

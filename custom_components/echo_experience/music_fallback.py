@@ -3,7 +3,7 @@ import asyncio
 import json
 import re
 from difflib import SequenceMatcher
-from .music import (resolve_music, key, canonical, summary, matches, base_title,
+from .music import (resolve_music, resolve_other_kind, key, canonical, summary, matches, base_title,
                     prefer_editions, RESULT_KEYS, edition_suffix)
 
 SPOKEN_NUMBERS = dict(zip(('zero one two three four five six seven eight nine ten eleven twelve '
@@ -118,10 +118,12 @@ def parse_advice(text):
     return value if isinstance(value, dict) and value.get('confidence') == 'high' else {}
 
 
-async def resolve_with_fallback(search, catalog, advisor, query, kind, artist='', album='', version=''):
+async def resolve_with_fallback(search, catalog, advisor, query, kind, artist='', album='', version='', spoken=''):
     initial = await resolve_music(search, query, kind, artist, album, version)
     if initial['status'] == 'matched' or kind not in RESULT_KEYS:
         return initial
+    if initial['status'] == 'not_found' and (other := await resolve_other_kind(search, query, kind, spoken, artist, album, version)):
+        return other
     # The basic resolver handles contradictory media types without model guesses.
     if kind == 'artist' and artist and key(query, 'artist') != key(artist, 'artist'):
         return initial

@@ -55,6 +55,10 @@ Only the background changes. Every style keeps the same foreground: cover on the
 
 - “Set a pasta timer for twelve minutes.” / “How long is left?” / “Pause the pasta timer.” / “Cancel the pasta timer.” / “Stop” or “Stop the timer” while its alarm sounds.
 - “Set an alarm for 7 AM.” / “Wake me up at half past six tomorrow.” / “What alarms do I have?” / “Cancel my alarm.” / “Stop” while it sounds.
+- “Set an alarm for 7 AM every weekday.” / “Skip tomorrow’s alarm.” / “Move my alarm to 7:30.” / “Set an alarm for 7 AM in the bedroom.” / “Snooze” when it has just rung.
+- “Put YouTube on.” / “Switch the TV to HDMI 4.” / “Put iPlayer on the living room TV.” / “Pause the TV.” / “Turn the TV down.”
+- “Set the bedroom heating to 18 degrees.” / “Turn the heating up.” / “Boost the hot water.” / “Cancel the hot water boost.”
+- Two or three in one: “Turn off the lights and stop the music.” / “Turn off the hall and landing lights.”
 - “Play Absolute Radio.” / “Play Mammoth.” / “Pause the music.” / “Set the music volume to thirty percent.” / “Turn it up.” / “Turn the volume down.” / “Louder.”
 - “Will it rain tomorrow?” / “What is the weather this week?”
 - “How do I defrost 400 grams of mince in my microwave?”

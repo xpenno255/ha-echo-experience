@@ -12,6 +12,7 @@ from .. import brief, relay
 from ..core import input_satellites, satellites
 from ..stop_route import normalise, stop_kind
 from ..kitchen_nlu import everywhere
+from . import answers, twofold
 
 _LOGGER = logging.getLogger(__name__)
 WAKE_WORDS = ("alexa",)
@@ -58,7 +59,32 @@ async def decide(runtime, turn, user_input):
         if speech is not None:
             turn.route = "rule"
             return brief.reply(speech)
+        if (speech := await _both(runtime, turn, user_input, pilot)) is not None:
+            turn.route = "rules"
+            return brief.reply(speech)
     return None
+
+async def _both(runtime, turn, user_input, pilot):
+    """Two or three requests in one, in order, when the rules carry out each of them. None: not one of those."""
+    profile, said = turn.profile, []
+    with everywhere():
+        parts = twofold.split(turn.text, twofold.able(runtime, profile, pilot, turn.acts))
+    for part in parts or ():
+        if turn.cancelled:
+            break
+        if stop_kind(part) == "music":
+            speech = "Nothing is playing."
+            if runtime.music_playing(profile):
+                await runtime.execute(profile, "music", {"action": "stop"}, user_input.context, turn.acts)
+                speech = answers.DONE
+        elif (speech := await relay.room_volume(runtime, profile, part, user_input.context)) is None:
+            with everywhere():
+                speech = await pilot.respond(as_request(turn, user_input, part))
+        if speech is None:
+            # The first part may have been left to the model without anything sent; after that nothing is tried twice.
+            return " ".join([*said, twofold.REST]) if said else None
+        said.append(speech or answers.DONE)
+    return answers.joined(said) if said else None
 
 async def _stop(runtime, turn, user_input, text):
     route = runtime.stop_route

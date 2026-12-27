@@ -70,6 +70,11 @@ class Speech(TestCase):
             ("kitchen", "off", NOW.timestamp() + 46800),
         )
         self.assertIsNone(parse("keep it off for ten minutes", "kitchen", ROOMS, NOW))
+        for text in ("turn off the lights and set a timer for ten minutes", "Turn off the kitchen lights, set a timer for ten minutes and stop the music"):
+            self.assertIsNone(parse(text, "kitchen", ROOMS, NOW), text)
+        for text in ("turn off the kitchen and hall lights for ten minutes", "turn off the lights and turn on the lamp for ten minutes"):
+            with self.assertRaises(ValueError, msg=text):
+                parse(text, "kitchen", ROOMS, NOW)
         with self.assertRaises(ValueError):
             parse("keep the lights on for -5 minutes", "kitchen", ROOMS, NOW)
         self.assertEqual(

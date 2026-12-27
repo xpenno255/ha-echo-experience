@@ -18,8 +18,9 @@ from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt
 
-from . import alarms, arithmetic, assist, core, lighting, local_music, power
+from . import alarms, arithmetic, assist, core, heating, lighting, local_music, power, tv
 from .kitchen_telemetry import KitchenTelemetry, MusicTiming
+from .offline import Offline
 from .radio import player_ready, radio_query, resolve_radio, start_radio
 
 _LOGGER = logging.getLogger(__name__)
@@ -54,11 +55,12 @@ WHAT = r"(?:what is|what's|tell me) (?:the )?"
 TIMER = r"(?:the |my )?timer"
 REPEAT_WINDOW = 120
 ROOMS = r"living room|bedroom(?: 2| two)?|study|hall|studio|utility"
+ROOM_NAMES = ("kitchen", "living room", "bedroom", "bedroom 2", "study", "hall", "studio", "utility")
 SKIP = re.compile(r"(?:ok(?:ay)?,? )?skip(?: (?:this |the )?(?:song|track))?|(?:play (?:the )?)?next (?:song|track)")
 SWITCH = r"(?:turn|switch|put) (?:(?:on|off) {0}|{0} (?:on|off))"
 OWN_TV = re.compile(SWITCH.format(r"(?:the )?(?:tv|telly|television)"))
 TREE = re.compile(SWITCH.format(r"(?:the )?(?:christmas|xmas)(?: tree)? lights"))
-ROOM_LIGHTS = SWITCH.format(rf"(?:the )?(?:kitchen|{ROOMS}) lights?")
+ROOM_LIGHTS = SWITCH.format(rf"(?:the )?(?:kitchen|landing|spare room|{ROOMS}) lights?")
 SPAN = re.compile(r"(\d{1,5}|[a-z]+(?:[ -][a-z]+)?)[ -](hours?|minutes?|seconds?)\b")
 
 
@@ -298,6 +300,12 @@ def recognize(text, room="kitchen", music=False):
         r"^(?:alexa[, ]+)?(?:(?:could|can|would) you )?(?:please )?", "", words
     )
     words = words.removesuffix(" please")
+    if asked := tv.request(words):
+        return "tv.control", asked
+    if action := tv.HOLD_IT.get(words):
+        return "tv.hold", action
+    if asked := heating.request(words):
+        return ("heating.boost" if isinstance(asked, heating.Boost) else "heating.set"), asked
     if station := radio_query(words):
         return "radio.play", station
     if music and (request := local_music.music_request(words)):
@@ -364,10 +372,15 @@ def recognize(text, room="kitchen", music=False):
     if re.fullmatch(ROOM_LIGHTS, words):
         return "light.other", power.command(words)
     try:
-        if alarm := alarms.request(words):
-            return "alarm." + alarm[0], alarm[1]
+        told, place = alarms.place(words, ROOM_NAMES)
+        if alarm := alarms.request(told):
+            return "alarm." + alarm[0], (
+                alarms.Elsewhere(alarm[1], place) if place and place != room else alarm[1]
+            )
     except ValueError as err:
-        return "alarm.refused", str(err)
+        # "Set an alarm for 7 every day and set one for 8 every Monday" is read again in two parts.
+        if not re.search(r"\band (?:then )?(?:set|wake|turn|switch|play|stop|cancel|put|pause|skip|move)\b", words):
+            return "alarm.refused", str(err)
     return timer_request(words)
 
 
@@ -501,6 +514,30 @@ class RoomPilot:
         room = re.sub(r" lights?$", "", target)
         areas = {area for area, label in assist.area_names(self.runtime.hass) if label == room}
         return route.entity.startswith("light.") and areas == {route.area}
+
+    def reachable(self, p, origin, kind, value, text):
+        """Whether what this request names is there. Looks only; for a request that is one part of a longer one."""
+        runtime = self.runtime
+        try:
+            if kind == "light.power":
+                return runtime.assist_route(p, origin, text, requested=self.area).entity == self.room_light(p)
+            if kind in ("tv.power", "tree.power", "light.other"):
+                return self.named(kind, value, runtime.assist_route(p, origin, text))
+            if kind == "tv.control":
+                return bool(runtime.televisions and runtime.tv.find(value, self.area))
+            if kind.startswith("heating."):
+                return bool(runtime.heating_target(p, value, origin))
+            if kind.startswith("timer."):  # A second timer, or "pause" with two running, is for the model.
+                return bool(self.prepare_timer(p, origin, kind.split(".")[1], value, None))
+            if kind == "music.next":
+                return runtime.music_playing(p)
+            if kind.startswith("weather."):
+                return getattr(runtime.hass.states.get(p["weather"]), "state", "unknown") not in ("unknown", "unavailable")
+            if not kind.startswith(("music.", "radio.", "alarm.")):
+                return bool(self.read(p, kind, value, None))
+        except (ValueError, KeyError, TypeError):
+            return False
+        return True
 
     @staticmethod
     def switched(room, action, already):
@@ -879,6 +916,28 @@ class RoomPilot:
                     if result.get("status") != "request_accepted":
                         raise ValueError
                     answer = self.switched(re.sub(r" lights?$", "", value[1]), value[0], already)
+                elif kind == "tv.hold":
+                    # "Pause" is about the TV only when it is on in this room and no music plays or waits there.
+                    if not runtime.tv.meant(p, self.area, value):
+                        raise Defer("not_the_tv")
+                    asked = tv.Ask(value)
+                    await runtime.tv_target(p, asked, request.context, origin)
+                    dispatch = time.monotonic()
+                    await runtime.tv_control(p, asked, request.context, origin)
+                    answer = "OK."
+                elif kind.startswith("heating."):
+                    send, answer = await runtime.heating_plan(p, value, request.context, origin)
+                    dispatch = time.monotonic()
+                    await send()
+                elif kind == "tv.control":
+                    if not runtime.televisions:
+                        raise ValueError
+                    await runtime.tv_target(p, value, request.context, origin)
+                    dispatch = time.monotonic()
+                    result = await runtime.tv_control(p, value, request.context, origin)
+                    if result.get("status") != "request_accepted":
+                        raise ValueError
+                    answer = "OK."
                 elif kind == "music.next":
                     player = p.get("music_player") and runtime.speaker(p, {})
                     if (
@@ -928,7 +987,11 @@ class RoomPilot:
                     if kind != "alarm.list":
                         dispatch = time.monotonic()
                     try:
-                        result = await runtime.alarms.run(p, kind.split(".")[1], value, origin)
+                        there, device, place = p, origin, None
+                        if isinstance(value, alarms.Elsewhere):
+                            there, device, place = runtime.alarm_room(p, origin, value.room)
+                            value = value.said
+                        result = await runtime.alarms.run(there, kind.split(".")[1], value, device, place)
                         answer = result["message"]
                     except ValueError as err:
                         # Nothing was changed, and the reason is written to be spoken.
@@ -944,6 +1007,9 @@ class RoomPilot:
                         dispatch,
                     )
                     return answer
+        except Offline as err:  # found before anything is sent
+            self.record("failed", kind, start, "unavailable")
+            return err.spoken
         except Exception as err:  # noqa: BLE001 - never retry a dispatched action
             if dispatch is not None:
                 self.record("failed", kind, start, "unconfirmed", dispatch)
