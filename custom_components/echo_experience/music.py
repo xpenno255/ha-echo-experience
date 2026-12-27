@@ -266,7 +266,7 @@ async def resolve_other_kind(search, query, kind, spoken, artist='', album='', v
 
 
 async def resolve_joined(search, query, kind, artist='', album='', version=''):
-    """The artist and the title given as one name: "Michael Bublé Christmas" is his album "Christmas".
+    """The artist and the title given as one name: "Michael Bublé Christmas" is his album "Christmas", and so is "Michael Bublé's Christmas".
 
     Nothing is guessed: the artist has to be the one that was given or one in the library by that exact name, and all
     that is left of the words has to be the exact title.
@@ -274,6 +274,10 @@ async def resolve_joined(search, query, kind, artist='', album='', version=''):
     parts = words(query).split()
     if kind not in OTHER_KIND or not 1 < len(parts) <= 12:
         return None
+
+    # "Michael Bublé's Christmas": who it is by, and the title. words() would make "bubles" of it.
+    owned = [(words(query[:m.start()]), words(query[m.end():])) for m in re.finditer(r"['’‘`]s?\s+", query)]
+    owned = [(by, title) for by, title in owned if by and title]
 
     def without(name):
         """What is left of the words when they begin or end with this artist."""
@@ -285,11 +289,11 @@ async def resolve_joined(search, query, kind, artist='', album='', version=''):
         before = parts[:-n] if parts[-n:] == by else []
         if len(before) > 1 and before[-1] == 'by':
             before = before[:-1]
-        return [' '.join(left) for left in (after, before) if left]
+        return [title for by, title in owned if by == words(name)] + [' '.join(left) for left in (after, before) if left]
     if artist:
         pairs = [(title, artist) for title in without(artist)]
     else:
-        names = list(dict.fromkeys(' '.join(p) for n in range(len(parts) - 1, 0, -1) for p in (parts[:n], parts[-n:])))
+        names = list(dict.fromkeys([by for by, _ in owned] + [' '.join(p) for n in range(len(parts) - 1, 0, -1) for p in (parts[:n], parts[-n:])]))
         found = await asyncio.gather(*(search({'name': name, 'media_type': ['artist'], 'limit': 10, 'library_only': True}) for name in names))
         artists = [next((a['name'] for a in (r or {}).get('artists', []) if words(a.get('name', '')) == name), None) for name, r in zip(names, found)]
         pairs = [(title, by) for by in artists if by for title in without(by)][:4]  # the longest name first

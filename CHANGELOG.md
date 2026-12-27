@@ -1,5 +1,10 @@
 # Changes
 
+## 0.36.3 - An album asked for as the artist's
+
+- "Play the album Michael Bublé's Christmas" is now found as well. 0.36.2 only knew the artist's name without the "'s".
+- Restart Core after installing.
+
 ## 0.36.2 - An album asked for with its artist in front
 
 - "Play the album Michael Bublé Christmas" was often not found, because the language model passed on the artist and the title as one name. That is now taken apart when the artist is in the library and what is left is the exact title. Songs too.

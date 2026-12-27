@@ -81,6 +81,9 @@ class ResolverTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await find(*args),'library://album/1',args)
         self.assertEqual(await find('Michael Bubl\u00e9 Christmas','track',spoken='play Michael Bubl\u00e9 Christmas'),'library://album/1')
         self.assertEqual(await find('Michael Bubl\u00e9 Home','track',spoken='play Michael Bubl\u00e9 Home'),'library://track/5')
+        for query,artist in (("Michael Bubl\u00e9's Christmas",''),('Michael Bubl\u00e9\u2019s Christmas',''),("Michael Bubl\u00e9's Christmas",'Michael Bubl\u00e9'),("Black Sabbath's Black Sabbath",'')):
+            self.assertEqual(await find(query,'album',artist),'library://album/3' if 'Black' in query else 'library://album/1',query)
+        self.assertIsNone(await find("Mariah Carey's Christmas",'album'))
         # Every word has to be accounted for, by an artist of that name and a title of that name.
         for query,artist in (('Michael Bubl\u00e9 Christmas Party',''),('Michael Bolton Christmas',''),('Michael Bubl\u00e9',''),('Michael Bubl\u00e9 Christmas','Mariah Carey')):
             self.assertIsNone(await find(query,'album',artist),query)
