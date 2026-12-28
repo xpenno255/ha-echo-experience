@@ -1,5 +1,11 @@
 # Changes
 
+## 0.36.5 - Follow-up requests stay quick
+
+- Requests within five minutes of each other on the same device are one conversation, and each was slower than the one before: the model read the whole conversation again every time, up to three seconds. It now gets the latest eight requests with their answers, so the wait stops growing.
+- A question about something said more than seven requests ago is no longer understood. Nothing else in what the model is sent has changed.
+- Restart Core after installing.
+
 ## 0.36.4 - A TV that was off shows what was asked for sooner
 
 - Home Assistant looks for a TV that is off only once in ten seconds or more, so an app or input could wait that long after the TV was ready. A TV switched on by voice is now looked for all the time until it answers (LG and Samsung, for up to 30 seconds).

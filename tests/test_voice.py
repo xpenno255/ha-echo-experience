@@ -327,6 +327,28 @@ class BrainTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([m["content"] for m in self.asked[0]["messages"]], ["PROMPT", "add two minutes"])
         self.assertEqual(self.log.content[1].content, "add two minutes", "tools read what was said from the chat log")
 
+    async def test_a_long_conversation_is_sent_from_its_latest_requests(self):
+        self.results["echo_weather"] = {"temperature": 3}
+        for i in range(llm.REMEMBERED + 2):
+            self.asked.clear()
+            self.model(llm.Message("", [("1", "echo_weather", {})]), llm.Message(f"Answer {i}.", []))
+            text = f"question {i}"
+            if i:
+                self.log.async_add_user_content(conversation.UserContent(content=text))
+                self.turn = a_turn(text)
+                request = NS(text=text, as_llm_context=lambda name: NS(context=None))
+                with patch.object(llm.template, "Template", lambda *_: NS(async_render=lambda variables, parse_result: "Rules.")):
+                    await self.brain.answer("conversation.echo", self.turn, request, self.log, SETTINGS, stream=False)
+            else:
+                await self.answer(text)
+            first = max(0, i + 1 - llm.REMEMBERED)
+            for asked in self.asked:  # also after a tool
+                sent = asked["messages"]
+                self.assertEqual(sent[0]["role"], "system")
+                self.assertEqual([m["content"] for m in sent if m["role"] == "user"], [f"question {n}" for n in range(first, i + 1)])
+                self.assertEqual(sent[1]["role"], "user", "never an answer without its request, or a result without its call")
+        self.assertEqual(sum(c.role == "user" for c in self.log.content), llm.REMEMBERED + 2, "the conversation itself is left whole")
+
     async def test_a_command_is_said_by_code_after_one_call(self):
         self.model(llm.Message("", [("1", "echo_timer", {"operation": "start", "seconds": 300, "name": "egg"})]))
         self.assertEqual(await self.answer("set an egg timer"), "Egg timer set for 5 minutes.")

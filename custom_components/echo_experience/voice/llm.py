@@ -30,6 +30,8 @@ _LOGGER = logging.getLogger(__name__)
 FORK = "extended_openai_conversation"
 TURN_LIMIT = 10
 FIRST_LIMIT = 6
+# The model reads what was said before again with every request, so only this many requests are sent, the new one included.
+REMEMBERED = 8
 # Home Assistant starts speaking a streamed answer after this many characters, and then says only what is streamed.
 SPOKEN_FROM = 60
 LONGEST = 2000
@@ -289,6 +291,12 @@ def reworded(text):
     return text
 
 
+def recent(messages):
+    """The instructions and the latest requests, each with all that came of it."""
+    said = [i for i, m in enumerate(messages) if m["role"] == "user"]
+    return messages if len(said) <= REMEMBERED else [messages[0], *messages[said[-REMEMBERED]:]]
+
+
 def as_messages(contents):
     out = []
     for c in contents:
@@ -368,7 +376,7 @@ class Brain:
             nonlocal asked
             asked += 1
             step = f"model_{asked}"
-            messages = as_messages(log.content) + ([{"role": "user", "content": nudge}] if nudge else [])
+            messages = recent(as_messages(log.content)) + ([{"role": "user", "content": nudge}] if nudge else [])
             turn.mark(step)
             first = lambda: turn.mark(step + "_first")
             try:
