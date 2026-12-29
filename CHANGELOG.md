@@ -1,5 +1,13 @@
 # Changes
 
+## 0.37.0 - Songs that were not found are looked for once more
+
+- New on the Language model page: "Ask about music not found". Choose an AI task there, and a song, album or artist that is not in the library is asked of it once: "play the Muse song from Twilight" is then found, and so are more misheard names. Left empty, nothing changes.
+- It only suggests names. What is played is always in the library with exactly that title and artist, and is said: "Playing Supermassive Black Hole by Muse."
+- The AI task gets the words of the request and nothing else. With a cloud service those words leave the house, only for music that was not found.
+- Such a request takes a few seconds longer. Requests that are found are as quick as before.
+- Restart Core after installing.
+
 ## 0.36.5 - Follow-up requests stay quick
 
 - Requests within five minutes of each other on the same device are one conversation, and each was slower than the one before: the model read the whole conversation again every time, up to three seconds. It now gets the latest eight requests with their answers, so the wait stops growing.

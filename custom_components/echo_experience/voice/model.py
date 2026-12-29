@@ -14,7 +14,7 @@ import voluptuous as vol
 from homeassistant.config_entries import ConfigSubentryFlow
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
-    NumberSelector, NumberSelectorConfig, NumberSelectorMode, SelectSelector, SelectSelectorConfig, SelectSelectorMode,
+    EntitySelector, EntitySelectorConfig, NumberSelector, NumberSelectorConfig, NumberSelectorMode, SelectSelector, SelectSelectorConfig, SelectSelectorMode,
     TemplateSelector, TextSelector, TextSelectorConfig, TextSelectorType,
 )
 
@@ -68,6 +68,12 @@ def settings(hass):
         extra=json.loads(mine.get("extra") or "{}"), max_tokens=int(mine["max_tokens"]), temperature=mine["temperature"],
         tools=tools.general(hass, mine.get("search_url"), mine.get("search_results")),
     )
+
+
+def asks_about_music(hass):
+    """The AI task that is asked what was meant when music is not found, or None."""
+    entity = (page(hass) or {}).get("music_ai")
+    return entity if entity and hass.services.has_service("ai_task", "generate_data") else None
 
 
 async def advise(hass, payload):
@@ -155,6 +161,7 @@ class ModelFlow(ConfigSubentryFlow):
             field(vol.Required, "prompt"): TemplateSelector(),
             field(vol.Optional, "search_url"): address,
             vol.Required("search_results", default=shown["search_results"]): NumberSelector(NumberSelectorConfig(min=1, max=10, step=1, mode=NumberSelectorMode.BOX)),
+            field(vol.Optional, "music_ai"): EntitySelector(EntitySelectorConfig(domain="ai_task")),
             vol.Required("action_sound", default=shown["action_sound"]): SelectSelector(SelectSelectorConfig(options=list(SOUNDS), translation_key="action_sound", mode=SelectSelectorMode.DROPDOWN)),
             vol.Required("temperature", default=shown["temperature"]): NumberSelector(NumberSelectorConfig(min=0, max=2, step=0.1, mode=NumberSelectorMode.BOX)),
             vol.Required("max_tokens", default=shown["max_tokens"]): NumberSelector(NumberSelectorConfig(min=100, max=8192, step=1, mode=NumberSelectorMode.BOX)),

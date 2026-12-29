@@ -41,7 +41,7 @@ from .core import room_config, lighting_rules
 from .voice.setup import room_services
 from .voice import model
 from .offline import Offline, unusable
-from . import assist, brief, early, heating, lighting, power, top_songs, tv
+from . import assist, brief, early, heating, lighting, music_meant, power, top_songs, tv
 from .light_holds import LightHolds
 from .kitchen_nlu import RoomPilot, setup_rooms
 from .kitchen_telemetry import music_timing
@@ -788,6 +788,9 @@ class Experience:
                     # exact name is what was meant.
                     station=await saved_station()
                     if station:resolution={'status':'matched','match':station,'media_type':'radio'}
+                if resolution['status']=='not_found' and kind in music_meant.KINDS and said and not top and not recent and (other:=model.asks_about_music(self.hass)):
+                    with timing.stage('meant'):
+                        resolution=await music_meant.resolve(self.hass,search,other,said,context,self.music_catalog_cache) or resolution
                 if resolution['status']!='matched':
                     # The pilot hands an unmatched request to the model untouched; only the model's call shows it.
                     if not on_write:await self.publish(p,'answer',{'question':query,'speech':resolution.get('question') or resolution.get('message')})
@@ -825,6 +828,8 @@ class Experience:
             domain,data='media_player',{'entity_id':target}
         self.check_room_speakers(p)
         if on_write:on_write(kind if action=='play' else None)
+        # Worked out from a description or a mishearing: what is played is said, as it may not be what was meant.
+        named={'say':resolution['say']} if resolution and resolution.get('say') else {}
         async def accepted():
             self.music_players[p['id']]=player
             with timing.stage('publish'):
@@ -836,7 +841,7 @@ class Experience:
             timing.fields['early_ack']=not await early.finish(self,p,origin,play(),limit=25,late="I couldn't confirm that music.",context=context)
             if timing.fields['early_ack']:
                 # The speaker still reports whatever it played before, so neither its state nor its title is passed on.
-                return {'match':resolution.get('match') if resolution else None,'status':'request_accepted','player':target,
+                return {**named,'match':resolution.get('match') if resolution else None,'status':'request_accepted','player':target,
                     'note':'Keep the acknowledgement to one or two words. The request was accepted and playback is starting.'}
         elif action=='play':
             await self.play_media(p,data,context,timing)
@@ -846,7 +851,7 @@ class Experience:
         if (p.get('screenless') or p.get('area_id')) and self.profile(p['id'])!=p:raise ValueError('Room changed during playback')
         await accepted()
         state=self.hass.states.get(target)
-        result={'match':resolution.get('match') if resolution else None,'status':'request_accepted','player':target,'state':state.state,'title':state.attributes.get('media_title'),'note':'The request was accepted; report playback as started only if state is playing.'}
+        result={**named,'match':resolution.get('match') if resolution else None,'status':'request_accepted','player':target,'state':state.state,'title':state.attributes.get('media_title'),'note':'The request was accepted; report playback as started only if state is playing.'}
         if action=='play':
             result['shuffle']=state.attributes.get('shuffle')
             result['note']='Keep the acknowledgement to one or two words. The request was accepted, playback may still be starting.'

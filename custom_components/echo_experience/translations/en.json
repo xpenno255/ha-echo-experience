@@ -219,6 +219,7 @@
             "prompt": "Prompt",
             "search_url": "Web search address",
             "search_results": "Search results",
+            "music_ai": "Ask about music not found",
             "action_sound": "Sound for a finished action",
             "temperature": "Temperature",
             "max_tokens": "Longest answer (tokens)",
@@ -231,6 +232,7 @@
             "prompt": "What the assistant is told with every request. A template.",
             "search_url": "A SearXNG server that can answer in JSON. Leave empty to go without web search.",
             "search_results": "How many results the model reads.",
+            "music_ai": "An AI task that is asked what was meant when a song, album or artist is not in the library, for example a song asked for by its words. It gets what was said, which leaves the house if it is a cloud service. Only music in the library is played. Leave empty to go without.",
             "action_sound": "Played in place of \"OK.\".",
             "temperature": "0 gives the same answer to the same request.",
             "extra": "As JSON, sent with every request. Leave empty unless your server needs it."
@@ -246,6 +248,7 @@
             "prompt": "Prompt",
             "search_url": "Web search address",
             "search_results": "Search results",
+            "music_ai": "Ask about music not found",
             "action_sound": "Sound for a finished action",
             "temperature": "Temperature",
             "max_tokens": "Longest answer (tokens)",
@@ -258,6 +261,7 @@
             "prompt": "What the assistant is told with every request. A template.",
             "search_url": "A SearXNG server that can answer in JSON. Leave empty to go without web search.",
             "search_results": "How many results the model reads.",
+            "music_ai": "An AI task that is asked what was meant when a song, album or artist is not in the library, for example a song asked for by its words. It gets what was said, which leaves the house if it is a cloud service. Only music in the library is played. Leave empty to go without.",
             "action_sound": "Played in place of \"OK.\".",
             "temperature": "0 gives the same answer to the same request.",
             "extra": "As JSON, sent with every request. Leave empty unless your server needs it."
