@@ -12,7 +12,7 @@ from .. import brief, relay
 from ..core import input_satellites, satellites
 from ..stop_route import normalise, stop_kind
 from ..kitchen_nlu import everywhere
-from . import answers, twofold
+from . import answers, followup, twofold
 
 _LOGGER = logging.getLogger(__name__)
 WAKE_WORDS = ("alexa",)
@@ -29,7 +29,7 @@ def as_request(turn, user_input, text):
         request.satellite_id = turn.acts_satellite
     return request
 
-async def decide(runtime, turn, user_input):
+async def decide(runtime, turn, user_input, *, chat_log=None, target=None):
     """What to say, or None for the model. turn.text is left as the model should see it."""
     profile, text = turn.profile, turn.text
     if not normalise(text):
@@ -38,6 +38,10 @@ async def decide(runtime, turn, user_input):
     if relay.looks_like_hint_list(text) or relay.unsure_power(turn.raw):
         turn.route = "not_heard"
         return relay.REPLY_NOT_HEARD
+    if chat_log is not None:
+        speech = await followup.answer(runtime, turn, user_input, chat_log, target)
+        if speech is not None:
+            return speech
     if (speech := await _stop(runtime, turn, user_input, text)) is not None:
         turn.route = "stop"
         return speech

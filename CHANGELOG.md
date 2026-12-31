@@ -1,5 +1,11 @@
 # Changes
 
+## 0.37.1 - Switch the lights or TV you just asked about
+
+- After "Alexa, are the living room lights on?", you can say "Alexa, turn them on." This also works for the Christmas tree lights and for "turn it off" after asking about a TV.
+- Echo Assistant uses only the immediately preceding exchange in the same conversation, for up to 30 seconds. It checks that the words still identify the same device and that you can control it.
+- Restart Core after installing.
+
 ## 0.37.0 - Songs that were not found are looked for once more
 
 - New on the Language model page: "Ask about music not found". Choose an AI task there, and a song, album or artist that is not in the library is asked of it once: "play the Muse song from Twilight" is then found, and so are more misheard names. Left empty, nothing changes.

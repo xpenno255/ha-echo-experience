@@ -15,7 +15,7 @@ LIVING = 'media_player.lg_webos_smart_tv'
 TREE = 'light.govee_xmas_tree_lights'
 
 
-class PowerTest(IsolatedAsyncioTestCase):
+class PowerBase(IsolatedAsyncioTestCase):
     def setUp(self):
         self.cfg = json.loads((Path(__file__).parents[1] / 'profiles.json').read_text())
         entities = self.entities = {}
@@ -49,6 +49,8 @@ class PowerTest(IsolatedAsyncioTestCase):
             async_get_area=self.areas.get, async_list_areas=self.areas.values)))
         self.exposed = self.enterContext(patch.object(ee, 'async_should_expose', return_value=True))
 
+
+class PowerTest(PowerBase):
     async def ask(self, text, device='study', target=None, action='on', tool='echo_power', **args):
         self.call.reset_mock()
         ctx = NS(device_id=device, context=self.context)

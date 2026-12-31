@@ -10,7 +10,7 @@ from homeassistant.helpers.network import get_url
 
 from .. import brief
 from ..core import match_identity
-from . import llm, model, rules
+from . import followup, llm, model, rules
 from .reply import Replies, display_of
 from .rooms import AUTO, HEARD
 from .trace import Trace
@@ -35,6 +35,7 @@ class EchoAssistant(conversation.ConversationEntity):
         self.replies = runtime.hass.data.setdefault("echo_experience_replies", Replies(runtime.hass))
         self.trace = Trace(runtime.hass)
         self.latest = {}
+        self.power_targets = {}
 
     @property
     def supported_languages(self):
@@ -91,11 +92,13 @@ class EchoAssistant(conversation.ConversationEntity):
         if (previous := self.latest.get(room)) and previous.heard == turn.heard:
             previous.cancelled = True  # its device has moved on: whatever it has not sent is not sent now
         self.latest[room] = turn
+        target = self.power_targets.pop(room, None)
         turn.hushed = self.replies.stop(room)
         spoken_by, speech = None, ""
         try:
             try:
-                speech = await self.owner.send_rules(turn, lambda: rules.decide(self.runtime, turn, user_input))
+                speech = await self.owner.send_rules(
+                    turn, lambda: rules.decide(self.runtime, turn, user_input, chat_log=chat_log, target=target))
             except Superseded:
                 raise asyncio.CancelledError from None
             except Exception:
@@ -118,6 +121,14 @@ class EchoAssistant(conversation.ConversationEntity):
             elif turn.reply and (who := await self._elsewhere(turn, speech)) != "listener":
                 spoken_by = who if who == "nobody" else "display" if turn.reply["display"] else "speaker"
                 result = self._result(user_input, chat_log, "", add=False)
+            if self.latest.get(room) is turn and turn.route != "power_followup":
+                try:
+                    if next_target := followup.remember(self.runtime, turn, user_input, chat_log, speech):
+                        self.power_targets[room] = next_target
+                except ValueError:
+                    pass  # No unique, exposed device for a follow-up.
+                except Exception:
+                    _LOGGER.exception("Turn %s: unable to remember the device", turn.number)
             turn.mark("done")
             return result
         except asyncio.CancelledError:
