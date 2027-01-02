@@ -1,5 +1,11 @@
 # Changes
 
+## 0.37.2 - Use appliance guides for cooking questions
+
+- Ask "How do you cook burgers in the air fryer?" and Echo Assistant looks up the appliance in HomeGuide before answering. It uses the manual when it recognises one appliance and reports when the lookup fails.
+- Ask for a recipe by name to open it, or ask to list your recipes. "How do I make..." and "Let's cook..." no longer open saved recipes. While a recipe is open, "next step" and ingredient questions still work.
+- Restart Core after installing.
+
 ## 0.37.1 - Switch the lights or TV you just asked about
 
 - After "Alexa, are the living room lights on?", you can say "Alexa, turn them on." This also works for the Christmas tree lights and for "turn it off" after asking about a TV.

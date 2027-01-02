@@ -1342,8 +1342,9 @@ class ActionTool(llm.Tool):
             return {'error':'The requested action could not be completed. Do not claim success.','retryable':False},True
 
 class GuideTool(llm.Tool):
-    def __init__(self,original,runtime,p):
+    def __init__(self,original,runtime,p,appliances=()):
         self.original,self.runtime,self.profile,self.integration=original,runtime,p,DOMAIN
+        self.appliances=appliances
         self.name,self.description,self.parameters='echo_guide',original.description,original.parameters
     async def async_call(self,hass,tool_input,llm_context):
         result=await self.original.async_call(hass,tool_input,llm_context)
@@ -1369,7 +1370,8 @@ def heating_tool(runtime,p):
 
 def recipe_tool(runtime,p):
     return ActionTool(runtime,p,'echo_recipe',
-        'The recipes saved at home, and the one that is open in this room. open needs name, only for a saved recipe. While cooking: read gives the whole '
+        'Only open or list saved recipes when the user explicitly asks for a recipe. For appliance questions use echo_guide. '
+        'open needs name, only for a saved recipe. While cooking: read gives the whole '
         'recipe, for a question about it ("can I use butter instead", "what temperature"); amount needs name, the ingredient; step and servings need '
         'number; heat gives the oven or hob setting; overview, ingredients, method and notes turn to that page of it; repeat reads the step out; back returns from a linked recipe to the one it is for; timer starts one for the time in this step. list may have an ingredient in name. Answer with the message when there is one. For a new '
         'recipe idea use search_web.',
@@ -1392,7 +1394,9 @@ class ExperienceAPI(llm.API):
             try:
                 from custom_components.homeguide.api import HomeGuideAPI
                 original=await HomeGuideAPI(self.hass,entry).async_get_api_instance(context)
-                tools.extend(GuideTool(t,self.runtime,p) for t in original.tools)
+                data=getattr(getattr(entry,'runtime_data',None),'data',None) or {}
+                appliances=data.get('catalog',{}).get('appliances',())
+                tools.extend(GuideTool(t,self.runtime,p,appliances) for t in original.tools)
             except Exception:_LOGGER.exception('HomeGuide tools are unavailable for this request')
         if p:
             speakers=', '.join(x['name'] for x in p['speakers'])

@@ -321,6 +321,65 @@ class BrainTest(unittest.IsolatedAsyncioTestCase):
         request = NS(text=text, as_llm_context=lambda name: NS(context=None))
         return await self.brain.answer("conversation.echo", self.turn, request, self.log, SETTINGS, stream=stream)
 
+    def add_guides(self):
+        manual = Tool("echo_guide", lambda v: {v.Required("appliance_id"): str, v.Required("query"): str})
+        manual.appliances = [{"id": "air_fryer", "name": "Air fryer", "aliases": ["airfryer", "Ninja"], "model": "AF500UK"},
+                             {"id": "microwave", "name": "Microwave"}]
+        self.api.tools.extend([manual, Tool("echo_recipe", lambda v: {v.Required("operation"): str})])
+        self.results["echo_guide"] = {"status": "matched", "results": [{"page": 16, "excerpt": "Cooking chart"}]}
+
+    async def test_appliance_questions_read_the_manual_before_speaking(self):
+        self.add_guides()
+        self.brain.cookbook = NS(note=lambda p: "Open recipe in this room.")
+        for text in ("How do you cook burgers in the air fryer?", "How do you cook beef burgers in the air fryer?",
+                     "How long to cook a beef burger for in the air fryer?",
+                     "What temperature do you cook sweet potato fries at in the air fryer?",
+                     "How do I cook chips in my airfryer?", "How long to cook chips in the AF500UK?"):
+            with self.subTest(text=text):
+                self.ran.clear()
+                self.asked.clear()
+                self.model(llm.Message("From the guide.", []))
+                self.assertEqual(await self.answer(text), "From the guide.")
+                self.assertEqual(self.ran, [("echo_guide", {"appliance_id": "air_fryer", "query": text})])
+                answer, = self.asked
+                self.assertFalse(answer["tools"])
+                self.assertNotIn("echo_recipe", [s["name"] for s in answer["specs"]])
+                self.assertNotIn("Open recipe", answer["messages"][0]["content"])
+                self.assertIn("Cooking chart", answer["messages"][-1]["content"])
+
+    async def test_cooking_without_a_named_appliance_does_not_open_a_recipe(self):
+        self.add_guides()
+        for text in ("How do I make chilli?", "Is the air fryer on?", "How long is left on the air fryer timer?",
+                     "How do I cook chips in the air fryer or microwave?", "Search online for how to cook chips in the Ninja",
+                     "How do I cook chips in the air fryer and turn off the lights?"):
+            self.model(llm.Message("OK.", []))
+            await self.answer(text)
+            self.assertNotIn("echo_recipe", [s["name"] for s in self.asked[-1]["specs"]])
+        self.assertFalse(self.ran)
+
+    async def test_recipes_by_request_and_while_open(self):
+        self.add_guides()
+        self.model(llm.Message("Which one?", []))
+        await self.answer("What air fryer recipes can I cook?")
+        self.assertIn("echo_recipe", [s["name"] for s in self.asked[-1]["specs"]])
+        self.assertFalse(self.ran)
+        self.brain.cookbook = NS(note=lambda p: "Open recipe in this room.")
+        self.model(llm.Message("", [("1", "echo_recipe", {"operation": "read"})]), llm.Message("Yes.", []))
+        await self.answer("Can I use butter instead?")
+        self.assertEqual(self.ran, [("echo_recipe", {"operation": "read"})])
+        self.model(llm.Message("", [("2", "echo_recipe", {"operation": "open"})]), llm.Message("Which dish?", []))
+        await self.answer("How do I make pancakes?")
+        self.assertEqual(len(self.ran), 1)
+
+    async def test_missing_chart_never_turns_into_a_recipe_or_a_guess(self):
+        self.add_guides()
+        self.results["echo_guide"] = {"status": "no_match", "results": []}
+        self.assertIn("couldn't find", await self.answer("How long to cook chips in the air fryer?"))
+        self.results["echo_guide"] = {"status": "unavailable", "results": []}
+        self.assertIn("can't reach", await self.answer("How do I defrost chicken in the microwave?"))
+        self.assertEqual(self.ran[-1][1]["appliance_id"], "microwave")
+        self.assertFalse(self.asked)
+
     async def test_the_model_gets_the_cleaned_words(self):
         self.model(llm.Message("Hello.", []))
         self.assertEqual(await self.answer("add two minutes"), "Hello.")

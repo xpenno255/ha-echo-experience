@@ -11,7 +11,7 @@ import test_experience  # noqa: F401 - bootstraps the package like the other sui
 from custom_components import echo_experience as module
 from custom_components.echo_experience import Experience, brief, native, recipes
 from custom_components.echo_experience.offline import Offline
-from custom_components.echo_experience.recipes import Ask, Cookbook, close_enough, request, say, times, wanted
+from custom_components.echo_experience.recipes import Ask, Cookbook, request, say, times, wanted
 from custom_components.echo_experience.screen_hold import ScreenHold
 from custom_components.echo_experience.voice import llm, rules
 
@@ -60,9 +60,11 @@ class WordsTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(request(text), Ask('open', name, sure=sure))
 
-    def test_making_is_only_a_guess(self):
-        for text, name in {"Let's make the chilli": 'chilli', 'How do I make butter chicken?': 'butter chicken', "I'm cooking shakshuka tonight": 'shakshuka'}.items():
-            self.assertEqual(request(text), Ask('open', name, number=1, sure=False), text)
+    def test_cooking_does_not_request_a_recipe(self):
+        for text in ("Let's make the chilli", "How do I make butter chicken?", "I'm cooking shakshuka tonight",
+                     "How do you cook burgers in the air fryer?", "How would I bake a cake?"):
+            self.assertIsNone(request(text), text)
+            self.assertIsNone(request(text, cooking=True), text)
 
     def test_listing(self):
         for text, name in {'What recipes do I have?': '', 'List my recipes': '', 'What recipes do we have with chicken?': 'chicken', 'Which recipes use cumin?': 'cumin'}.items():
@@ -156,10 +158,6 @@ class SpokenTest(unittest.TestCase):
         for asked, n in {'beef': [4], 'beef stock': [5], 'stock': [5], 'tomato': [2], 'onion': [1], 'the tomatoes': [2], 'chili powder': [0], 'cummin': [3], 'butter': [], 'the': []}.items():
             self.assertEqual(wanted(asked, lines), [lines[i] for i in n], asked)
 
-    def test_a_dish_is_named(self):
-        self.assertTrue(close_enough('butter chicken', 'Easy Butter Chicken'))
-        self.assertFalse(close_enough('chicken', 'Chicken tikka masala'))
-
 
 class CookingTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
@@ -217,6 +215,16 @@ class CookingTest(unittest.IsolatedAsyncioTestCase):
         await self.book.from_args(self.p, {'operation': 'timer', 'number': 2})
         self.assertEqual(self.runtime.execute.await_args.args[2]['seconds'], 30)
 
+    async def test_even_an_exact_match_needs_a_recipe_request(self):
+        for text in ("How do I make tomato soup?", "Let's cook bean stew", "How do you cook burgers in the air fryer?"):
+            self.assertIsNone(await self.ask(text))
+        self.assertEqual(self.guide.calls, [])
+        await self.ask('Open my tomato soup recipe')
+        self.guide.calls.clear()
+        self.assertIsNone(await self.ask('How do you cook beef burgers in the air fryer?'))
+        self.assertEqual(self.guide.calls, [])
+        self.assertEqual(await self.ask('Next step', self.dot), 'Step 1. Chop everything.')
+
     async def test_what_is_not_a_recipe_goes_on(self):
         self.assertIsNone(await self.ask('How do I make pancakes?'))
         self.assertIsNone(await self.ask('Find a recipe for pancakes'))
@@ -238,7 +246,8 @@ class CookingTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.book.from_args(self.p, {'operation': 'read', 'name': 'taco seasoning'}))['recipe'], 'Taco Seasoning')
         self.assertEqual((await self.book.from_args(self.p, {'operation': 'read', 'name': 'Keto Chilli'}))['recipe'], 'Keto Chilli (Award Winning!)')
         self.assertEqual(await self.ask('Back to the main recipe', self.dot), 'This is the only recipe that is open.')
-        self.assertTrue((await self.ask('How do I make the taco seasoning?', self.dot)) == 'Taco Seasoning is open.')
+        self.assertIsNone(await self.ask('How do I make the taco seasoning?', self.dot))
+        self.assertEqual(await self.ask('Open the taco seasoning recipe', self.dot), 'Taco Seasoning is open.')
         self.assertEqual(self.book.state(self.p)['parent'], 'Keto Chilli (Award Winning!)')
         self.assertEqual(await self.ask('Next step', self.dot), 'Step 1. Mix it.')
         self.assertEqual((await self.book.from_args(self.p, {'operation': 'read'}))['recipe'], 'Taco Seasoning')

@@ -78,7 +78,7 @@ _ORDINALS = {w: n for n, w in enumerate('first second third fourth fifth sixth s
 _NTH = '|'.join(_ORDINALS)
 _LEAD = r"(?:alexa,? )?(?:(?:ok|okay|right|so|now|and),? )?(?:(?:can|could|would|will) you )?(?:please )?"
 _THE = r'(?:the |my |our |this |that )?'
-_FOOD = r"(?!(?:it|that|this|them|the (?:tv|lights?|music|timer|heating)|sure|a (?:list|note|call))\b)(?P<name>[\w' &,-]{3,60}?)"
+RECIPE = re.compile(r"\brecipes?\b", re.I)
 
 
 def _name(title):
@@ -95,10 +95,6 @@ _SEE = r"(?:(?:show|give)(?: me)?|open|see|(?:let me|let's|lets|can i|could i|ca
 OPEN = _any(
     rf"(?:open|start|load|bring up|pull up|get|find|show(?: me)?|read(?: me)?|give me|tell me|what's|what is) (?:up )?(?P<whose>the |my |our |a |an )?recipe (?:for |called )(?:the |a |an |some )?(?P<name>.+?)(?: again)?",
     rf"(?:open|start|load|bring up|pull up|get|find|show(?: me)?|read(?: me)?|give me|tell me|what's|what is|cook|make|(?:swap|switch|change|go) to) (?:up )?(?P<whose>the |my |our |a |an )?(?P<name>(?!next |last |current |whole |same )[\w' &,-]+?) recipes?(?: again| up| on the (?:screen|show))?",
-)
-MAKE = _any(
-    rf"(?:let's|lets|let us|i'm|i am|we're|we are|i want to|we want to|i'd like to|i'm going to|we're going to) (?:make|making|cook|cooking|bake|baking) (?:the |my |our |a |an |some )?{_FOOD}(?: (?:tonight|today|now|for (?:dinner|tea|lunch|breakfast|supper)))?",
-    rf"how (?:do|would) (?:i|we|you) (?:make|cook|bake) (?:the |my |our |a |an |some )?{_FOOD}",
 )
 LIST = _any(
     rf"(?:list|show(?: me)?|open|read(?: me)?|find|tell me) (?:all )?(?:of )?(?:the |my |our )?recipes(?: (?:with|for|using|that (?:use|have|need)) (?P<name>.+))?",
@@ -264,9 +260,6 @@ def request(text, cooking=False, music=False):
             verb = said.removeprefix('alexa').lstrip(' ,')
             sure = m['whose'] in ('my ', 'our ') or verb.startswith(('open', 'load', 'start', 'bring up', 'pull up')) or m['whose'] == 'the ' and 'show' in verb[:20]
             return Ask('open', m['name'].strip(' ,'), sure=sure)
-    for form in MAKE:
-        if m := form.fullmatch(said):
-            return Ask('open', m['name'].strip(' ,'), number=1, sure=False)  # number: only when it is clearly this dish
     return None
 
 
@@ -432,14 +425,6 @@ def wanted(asked, lines):
     found = [i for i in lines if has(i, False)] or [i for i in lines if has(i, True)]
     # "How much beef" is not about the beef stock, unless there is nothing else with beef in it.
     return [i for i in found if not any(w in _MADE and w not in want for w in _roots(re.sub(r'\([^)]*\)', '', i['text'])))] or found
-
-
-def close_enough(asked, title):
-    """More than half of a dish's name: "how do I cook chicken" is not about the chicken tikka masala."""
-    names = [w for w in _roots(re.sub(r'\([^)]*\)', '', title)) if w not in _SMALL | {'recipe', 'easy', 'best', 'with'}]
-    said = [w for w in _roots(asked) if w not in _SMALL]
-    alike = difflib.SequenceMatcher(None, ''.join(said), ''.join(names)).ratio()
-    return bool(said) and (len(said) * 2 > len(names) or alike >= 0.8)
 
 
 def for_people(recipe):
@@ -652,8 +637,6 @@ class Cookbook:
         recipes = found.get('recipes') or []
         if found['status'] == 'choose' and len(exact := [x for x in recipes if _roots(_name(x['title'])) == _roots(asked.name)]) == 1:
             found, recipes = {'status': 'matched'}, exact  # "classic lasagne" beside an "easy classic lasagne"
-        if asked.number and (found['status'] != 'matched' or not close_enough(asked.name, recipes[0]['title'])):
-            raise NotDone('', soft=True)
         if not recipes:
             raise NotDone(f"I can't find a recipe for {asked.name} in HomeGuide.")
         if found['status'] == 'choose':

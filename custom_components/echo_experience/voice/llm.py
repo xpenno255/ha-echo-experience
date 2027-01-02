@@ -22,9 +22,9 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er, llm, template
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .. import offline
+from .. import offline, recipes
 from ..core import said_seconds
-from . import answers, twofold
+from . import answers, guide, twofold
 
 _LOGGER = logging.getLogger(__name__)
 FORK = "extended_openai_conversation"
@@ -362,7 +362,15 @@ class Brain:
             {"ha_name": self.hass.config.location_name, "exposed_entities": rows, "current_device_id": turn.acts,
              "user_input": request, "skills": []}, parse_result=False)
         # At the very end, so that the model has the rest of the prompt ready whether or not someone is cooking.
-        if self.cookbook and (note := self.cookbook.note(turn.profile)):
+        manual = guide.lookup(request.text, api.tools) if api else None
+        note = self.cookbook.note(turn.profile) if self.cookbook and not manual else ""
+        if not note and not recipes.RECIPE.search(request.text):
+            specs = [s for s in specs if s["name"].split("__")[-1] != "echo_recipe"]
+        if manual:
+            prompt = (f"{str(prompt).rstrip()}\nAnswer this cooking question from the relevant HomeGuide excerpts. "
+                      "Cite the guide and page. If the food or preparation is ambiguous, ask a short question. "
+                      "If the excerpts do not answer it, say so. Never guess a time or temperature.")
+        elif note:
             prompt = f"{str(prompt).rstrip()}\n{note}"
         log.content[0] = conversation.SystemContent(content=str(prompt))
         # The words as the rules left them (no wake word, a mishearing put right), for the model and for the tools,
@@ -389,7 +397,7 @@ class Brain:
 
         # With the tools. Once more only when a call was refused and nothing at all has been changed.
         for _ in range(2):
-            message = await ask(tools=True)
+            message = Message("", [(None, *manual)]) if manual else await ask(tools=True)
             if not message.calls and not turn.touched and CLAIM.search(message.text or ""):
                 _LOGGER.warning("Turn %s: the model said it did something and had not", turn.number)
                 message = await ask(tools=True, nudge=NOTHING_DONE)
@@ -398,6 +406,13 @@ class Brain:
             if not message.calls:
                 return reworded(message.text).strip() or _outcome(turn)
             results = await self._run(agent_id, turn, log, context, specs, names, own, message)
+            if manual:
+                _, _, data, failed = results[0]
+                if failed or not isinstance(data, dict) or data.get("status") == "unavailable":
+                    return recipes.UNREACHABLE
+                if not data.get("results"):
+                    return "I couldn't find that in the appliance guide."
+                break
             said = [answers.sentence(*r) for r in results]
             if all(s is not None for s in said):
                 if not twofold.more(request.text, len(results)):
@@ -476,6 +491,9 @@ class Brain:
             turn.tools.append(name)
             if find(specs, name) is None:
                 data, failed = {"error": "There is no such tool."}, True
+            elif (name.split("__")[-1] == "echo_recipe" and call.tool_args.get("operation") in ("open", "list")
+                  and not recipes.RECIPE.search(turn.text)):
+                data, failed = {"error": "Only open or list recipes on explicit request."}, True
             else:
                 data, failed = await self._one(turn, log, context, names, own, call)
             log.async_add_assistant_content_without_tools(conversation.ToolResultContent(
